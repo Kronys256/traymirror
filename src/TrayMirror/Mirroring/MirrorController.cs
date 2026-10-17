@@ -86,6 +86,7 @@ internal sealed class MirrorController : IDisposable
     private int _openFlyoutPrimaryX;
     private bool _flyoutOpenOnPress;
     private int _stripRetries;
+    private Task _volumeChanges = Task.CompletedTask;
 
     /// <summary>
     /// Initialises a new instance of the <see cref="MirrorController"/> class.
@@ -631,6 +632,26 @@ internal sealed class MirrorController : IDisposable
 
         (int x, int y) = HitTestTranslator.ToPrimaryScreen(_strip, bounds, e.Dx, e.Dy);
 
+        // The wheel changes the volume directly, by the owner's decision: replaying it on the real
+        // icon meant warping the cursor onto the primary for every notch. Only the quick-settings
+        // group answers the wheel, so a turn anywhere else on the mirror is dropped rather than
+        // routed. If the probe read no buttons at all, the old route is kept as the fallback.
+        if (e.Kind == MirrorInputKind.Wheel && _layout.Icons.Count > 0)
+        {
+            if (_layout.IconAt(x) is { IsQuickSettings: true })
+            {
+                ChangeVolume(e.WheelDelta);
+            }
+            else if (_log.IsEnabled)
+            {
+                _log.Write("input", string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A wheel turn at ({x},{y}) was not routed: only the quick-settings group answers the wheel."));
+            }
+
+            return;
+        }
+
         // A second click on an icon whose flyout is already open means close, not open again.
         // Routing it would reach the tray icon after the application had hidden the flyout in
         // response to losing activation, and the icon handler would read that as "not showing" and
@@ -717,6 +738,41 @@ internal sealed class MirrorController : IDisposable
                 }
             });
         });
+    }
+
+    private void ChangeVolume(int wheelDelta)
+    {
+        // Off the UI thread, and one change at a time: each notch reads the level the previous one
+        // wrote, so a fast spin cannot lose steps to two reads of the same starting level.
+        _volumeChanges = _volumeChanges.ContinueWith(
+            _ =>
+            {
+                try
+                {
+                    (float before, float after) = EndpointVolume.Change(
+                        level => WheelVolume.Apply(level, wheelDelta),
+                        unmuteWhenRaised: true);
+
+                    if (_log.IsEnabled)
+                    {
+                        _log.Write("input", string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Wheel over the quick-settings group: volume {before:P0} to {after:P0}."));
+                    }
+                }
+                catch (System.Runtime.InteropServices.COMException ex)
+                {
+                    // No playback device, or the endpoint went away mid-change. Nothing to undo.
+                    _log.Write("input", $"The volume could not be changed: {ex.Message}");
+                }
+                catch (InvalidCastException ex)
+                {
+                    _log.Write("input", $"The volume could not be changed: {ex.Message}");
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
     }
 
     private void RestoreCursorShortly((int X, int Y) origin)
