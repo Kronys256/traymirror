@@ -5,6 +5,7 @@ using TrayMirror.Core.Diagnostics;
 using TrayMirror.Core.Geometry;
 using TrayMirror.Core.Input;
 using TrayMirror.Core.Monitors;
+using TrayMirror.Core.Relocation;
 using TrayMirror.Core.Scheduling;
 using TrayMirror.Input;
 using TrayMirror.Interop;
@@ -35,7 +36,6 @@ internal sealed class MirrorController : IDisposable
     private static readonly TimeSpan _quietWindow = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan _tickInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan _cursorRestoreDelay = TimeSpan.FromMilliseconds(120);
-    private static readonly TimeSpan _menuArmWindow = TimeSpan.FromMilliseconds(1500);
 
     /// <summary>
     /// How far apart two routed clicks may land and still count as the same tray icon.
@@ -72,13 +72,14 @@ internal sealed class MirrorController : IDisposable
     private readonly RebuildCoalescer _coalescer = new(_quietWindow);
     private readonly DispatcherTimer _tick;
     private readonly Dictionary<string, MirrorWindow> _mirrors = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, PixelRect> _monitorWorkAreas = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MonitorInfo> _targetMonitors = new(StringComparer.OrdinalIgnoreCase);
 
     private TrayMirrorConfig _config = TrayMirrorConfig.Default;
     private TrayStrip _strip;
+    private TrayIconLayout _layout = TrayIconLayout.Empty;
     private nint _primaryTaskbar;
-    private PixelRect _primaryTaskbarBounds;
     private PixelRect _primaryMonitorBounds;
+    private PixelRect _primaryWorkArea;
     private bool _rebuildInFlight;
     private bool _disposed;
     private nint _openFlyout;
@@ -102,7 +103,7 @@ internal sealed class MirrorController : IDisposable
 
         _thumbnails = new ThumbnailHost(_log);
         _router = new InputRouter(_log);
-        _relocator = new MenuRelocator(_log);
+        _relocator = new MenuRelocator(_log, _dispatcher);
         _trayWatcher = new TrayChangeWatcher(_log, OnTrayStructureChanged);
         _fullScreen = new FullScreenWatcher(_log);
         _fullScreen.Changed += OnFullScreenChanged;
@@ -253,7 +254,9 @@ internal sealed class MirrorController : IDisposable
 
             bool taskbarChanged = taskbar != _primaryTaskbar;
             _primaryTaskbar = taskbar;
-            _primaryMonitorBounds = monitors.FirstOrDefault(m => m.IsPrimary)?.Bounds ?? PixelRect.Empty;
+            MonitorInfo? primary = monitors.FirstOrDefault(m => m.IsPrimary);
+            _primaryMonitorBounds = primary?.Bounds ?? PixelRect.Empty;
+            _primaryWorkArea = primary?.WorkArea ?? PixelRect.Empty;
 
             // Phase 2, background thread: UI Automation only. Nothing here touches a window handle
             // owned by this process.
@@ -331,8 +334,8 @@ internal sealed class MirrorController : IDisposable
         }
 
         _strip = resolved;
+        _layout = TrayIconLayout.FromButtons(boundaries.Buttons, resolved);
         _stripRetries = 0;
-        _primaryTaskbarBounds = taskbarBounds;
 
         // Release everything first. On an Explorer restart these handles are already dead, and on
         // every other path they are about to be replaced. One path, no special cases.
@@ -347,11 +350,11 @@ internal sealed class MirrorController : IDisposable
             CloseMirror(device);
         }
 
-        _monitorWorkAreas.Clear();
+        _targetMonitors.Clear();
 
         foreach (MonitorInfo monitor in selection.Targets)
         {
-            _monitorWorkAreas[monitor.DeviceName] = monitor.WorkArea;
+            _targetMonitors[monitor.DeviceName] = monitor;
 
             _ = secondaryBounds.TryGetValue(monitor.DeviceName, out PixelRect bar);
             probe.SecondaryClocks.TryGetValue(monitor.DeviceName, out int? clockLeft);
@@ -647,18 +650,20 @@ internal sealed class MirrorController : IDisposable
 
         // Armed for every button, not just the right one. A left-click on a modern tray icon opens
         // a flyout just as a right-click does, and leaving those on the primary is the difference
-        // between a mirror you can look at and a mirror you can use.
-        if (e.Kind != MirrorInputKind.Wheel)
+        // between a mirror you can look at and a mirror you can use. The icon comes from the
+        // layout the last probe read, so arming costs no UI Automation call.
+        if (e.Kind != MirrorInputKind.Wheel
+            && _targetMonitors.TryGetValue(mirror.DeviceName, out MonitorInfo? target))
         {
-            _ = _monitorWorkAreas.TryGetValue(mirror.DeviceName, out PixelRect workArea);
-            _relocator.Arm(
-                bounds,
-                workArea,
-                _primaryTaskbarBounds,
+            PixelRect primaryIcon = _layout.IconBoundsAt(_strip, x);
+            _relocator.Arm(new RelocationContext(
+                mirror.DeviceName,
                 _primaryMonitorBounds,
-                (x, y),
-                (bounds.Left + e.Dx, bounds.Top + e.Dy),
-                _menuArmWindow);
+                _primaryWorkArea,
+                target.Bounds,
+                target.WorkArea,
+                primaryIcon,
+                HitTestTranslator.ToMirrorRect(_strip, bounds, primaryIcon)));
         }
 
         // A left-click is an Invoke, not a synthesised click. UI Automation activates the real

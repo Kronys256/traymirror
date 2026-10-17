@@ -1,300 +1,281 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Windows.Threading;
 using TrayMirror.Core.Diagnostics;
 using TrayMirror.Core.Geometry;
+using TrayMirror.Core.Relocation;
 using TrayMirror.Interop;
 
 namespace TrayMirror.Input;
 
 /// <summary>
-/// Moves the menu that a routed right-click opened on the primary monitor across to the mirror the
-/// user actually clicked.
+/// Moves the popups that a click routed from a mirror opens on the primary monitor across to the
+/// monitor the user actually clicked on.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Two out-of-process <c>SetWinEventHook</c> registrations, and both are needed:
-/// </para>
-/// <list type="bullet">
-/// <item>
-/// <description>
-/// <c>EVENT_SYSTEM_MENUPOPUPSTART</c> catches classic Win32 <c>#32768</c> tray menus, which is
-/// what almost every older tray application uses.
-/// </description>
-/// </item>
-/// <item>
-/// <description>
-/// <c>EVENT_OBJECT_SHOW</c> catches everything else: XAML island flyouts such as the
-/// quick-settings panels and the hidden-icons overflow, and the ordinary top-level windows that
-/// modern tray applications open in place of a menu. None of those raises the menu event at all,
-/// so a single hook would miss them completely.
-/// </description>
-/// </item>
-/// </list>
-/// <para>
-/// Neither hook requires injection. Both are registered with <c>WINEVENT_OUTOFCONTEXT</c>, so
-/// nothing is loaded into <c>explorer.exe</c> and the events are delivered to this process through
-/// its own message pump. That is what keeps traymirror usable on a machine with endpoint detection
-/// or application control in place.
+/// <strong>Why this is needed at all.</strong> A routed click reaches the real tray icon on the
+/// primary taskbar, so an application that places its popup from the icon's rectangle opens it on
+/// the primary. Without injecting into anything, the only remedy is to see that window appear and
+/// move it.
 /// </para>
 /// <para>
-/// <strong>How a tray flyout is recognised.</strong> Not by window class alone. A class allow list
-/// covers classic <c>#32768</c> menus and the known shell island classes, and it covers nothing
-/// else: OneDrive, measured on build 26200, answers a tray right-click with a 360x640 window of
-/// its own private class. So the class list is only a fast path, and the general rule is the shape
-/// of the thing. A window that appears inside the arming window, sits horizontally within the
-/// primary taskbar, is small enough not to be an application window, and has its bottom edge
-/// resting just above that taskbar, is a tray flyout whatever it calls itself.
+/// <strong>Hooks.</strong> Three permanent, global, out-of-process <c>SetWinEventHook</c>
+/// registrations: <c>EVENT_SYSTEM_MENUPOPUPSTART</c> catches classic Win32 <c>#32768</c> tray
+/// menus; <c>EVENT_OBJECT_SHOW</c> catches XAML island flyouts such as the quick-settings panels,
+/// which never raise the menu event, and the popups of every other toolkit; and
+/// <c>EVENT_OBJECT_UNCLOAKED</c> catches the overflow flyout, which is revealed rather than shown
+/// when it reopens. While a click is being followed, four more are installed and removed again:
+/// <c>EVENT_OBJECT_LOCATIONCHANGE</c>, for popups shown first and placed afterwards and for windows
+/// that move themselves back, and <c>EVENT_OBJECT_HIDE</c>, <c>EVENT_OBJECT_DESTROY</c> and
+/// <c>EVENT_OBJECT_CLOAKED</c>, which say when a moved window has closed. Every one is registered
+/// out of process, so nothing is loaded into Explorer or into any other process.
 /// </para>
 /// <para>
-/// Relocation is armed for a short window around a routed right-click and disarmed as soon as it
-/// fires. Without that arming window the geometric rule would move unrelated windows.
+/// <strong>Deciding</strong> belongs to <see cref="RelocationSession"/>, <see cref="PopupPolicy"/>
+/// and <see cref="PopupAnchor"/> in <c>TrayMirror.Core</c>, where it is tested. This class reads
+/// windows, moves them, and records what it did.
 /// </para>
+/// <para>
+/// <strong>Moving</strong> happens inside the WinEvent callback, so a popup spends as little time
+/// as possible on the wrong monitor. It is a position change only:
+/// <c>SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER</c>. The foreground is never
+/// touched, because several tray popups, quick settings among them, close the moment they lose it.
+/// The one exception is the overflow flyout; see <see cref="Move"/>.
+/// </para>
+/// <para>All members run on the UI thread, which is where the hook callbacks are delivered.</para>
 /// </remarks>
-[System.Diagnostics.CodeAnalysis.SuppressMessage(
-    "Usage",
-    "CA2216:Disposable types should declare a finalizer",
-    Justification = "UnhookWinEvent is documented to work only from the thread that registered the hook, and a finaliser runs on the finaliser thread. Adding one would look like a safety net while doing nothing. Both registrations are released by the operating system when the process exits, so the only real leak window is a process that never exits, which this is not.")]
 internal sealed class MenuRelocator : IDisposable
 {
     /// <summary>
-    /// How far above the taskbar a flyout's bottom edge may sit and still be recognised as one.
+    /// The overflow flyout, which gitWRLD999 measured as needing a z-order change when moved.
     /// </summary>
-    /// <remarks>
-    /// Windows 11 leaves a small gap between a tray flyout and the taskbar, and applications pick
-    /// their own. The OneDrive panel measured 12 physical pixels on build 26200, so the tolerance
-    /// is generous enough to absorb a different choice without being wide enough to catch a window
-    /// that merely happens to end partway up the screen.
-    /// </remarks>
-    private const int FlyoutGapTolerance = 64;
+    private const string OverflowFlyoutClass = "TopLevelWindowForOverflowXamlIsland";
 
-    private static readonly string[] _knownMenuClasses =
-    [
-        "#32768",
-        "Xaml_WindowedPopupClass",
-        "XamlExplorerHostIslandWindow",
-        "TopLevelWindowForOverflowXamlIsland",
-
-        // Created at the full size of a monitor and then animated into the corner, so the general
-        // shape rule below would reject it. It is the only shell host that needs to be here.
-        //
-        // Deliberately absent: Shell_InputSwitchTopLevelWindow, the language switcher's host, and
-        // the Shell_InputSwitchDismissOverlay beside it. Measured on build 26200, moving that host
-        // moves nothing the user can see, because the list is a separate 328x105
-        // Xaml_WindowedPopupClass that the general rule already accepts. Worse, the host is raised
-        // first, so accepting it consumed the arming and the real popup was never reached. Every
-        // entry on this list must be the window that carries the pixels, not the window that hosts
-        // the window that carries the pixels.
-        "ControlCenterWindow",
-    ];
+    /// <summary>Slack added to the session's end time before the timer checks it.</summary>
+    private static readonly TimeSpan _endTimerSlack = TimeSpan.FromMilliseconds(50);
 
     private readonly IDiagnosticsSink _log;
+    private readonly Dispatcher _dispatcher;
     private readonly NativeMethods.WinEventProc _callback;
     private readonly int _ownProcessId;
+    private readonly RelocationSession _session = new();
+    private readonly List<nint> _permanentHooks = [];
+    private readonly List<nint> _sessionHooks = [];
+    private readonly Dictionary<int, string> _processNames = [];
+    private readonly HashSet<(nint Window, string Reason)> _loggedIgnores = [];
+    private readonly Stopwatch _sinceClick = new();
 
-    private nint _menuHook;
-    private nint _showHook;
-    private nint _uncloakHook;
-    private ArmedRelocation? _armed;
+    private DispatcherTimer? _endTimer;
+    private int _movedCount;
+    private bool _reportedFirstMove;
+    private bool _disposed;
 
     /// <summary>
-    /// Initialises a new instance of the <see cref="MenuRelocator"/> class and registers both
-    /// hooks.
+    /// Initialises a new instance of the <see cref="MenuRelocator"/> class and registers the
+    /// permanent hooks.
     /// </summary>
-    /// <param name="log">Where to record what was relocated.</param>
+    /// <param name="log">Where to record what was relocated and what was not.</param>
+    /// <param name="dispatcher">The UI thread's dispatcher, for the timer that ends a session.</param>
     /// <remarks>
     /// Must be constructed on the UI thread, because that is the thread the hook events are
     /// delivered to.
     /// </remarks>
-    internal MenuRelocator(IDiagnosticsSink log)
+    internal MenuRelocator(IDiagnosticsSink log, Dispatcher dispatcher)
     {
         _log = log;
+        _dispatcher = dispatcher;
         _callback = OnWinEvent;
         _ownProcessId = Environment.ProcessId;
 
-        _menuHook = NativeMethods.SetWinEventHook(
-            NativeMethods.EventSystemMenuPopupStart,
-            NativeMethods.EventSystemMenuPopupStart,
-            0,
-            _callback,
-            0,
-            0,
-            NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
-
-        _showHook = NativeMethods.SetWinEventHook(
-            NativeMethods.EventObjectShow,
-            NativeMethods.EventObjectShow,
-            0,
-            _callback,
-            0,
-            0,
-            NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
-
-        _uncloakHook = NativeMethods.SetWinEventHook(
-            NativeMethods.EventObjectUncloaked,
-            NativeMethods.EventObjectUncloaked,
-            0,
-            _callback,
-            0,
-            0,
-            NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
-
-        if (_menuHook == 0 || _showHook == 0 || _uncloakHook == 0)
+        foreach (int eventId in new[]
+                 {
+                     NativeMethods.EventSystemMenuPopupStart,
+                     NativeMethods.EventObjectShow,
+                     NativeMethods.EventObjectUncloaked,
+                 })
         {
-            _log.Write("menu", "One or more WinEvent hooks could not be registered. Menus will stay on the primary monitor.");
+            nint hook = Hook(eventId);
+            if (hook == 0)
+            {
+                _log.Write("menu", "A WinEvent hook could not be registered. Some popups will stay on the primary monitor.");
+                continue;
+            }
+
+            _permanentHooks.Add(hook);
         }
     }
 
-    /// <summary>
-    /// Arms relocation for the flyout that the next routed right-click is about to open.
-    /// </summary>
-    /// <param name="mirrorBounds">The mirror the user clicked, in screen coordinates.</param>
-    /// <param name="monitorWorkArea">The target monitor's working area, used to clamp the flyout.</param>
-    /// <param name="primaryTaskbar">
-    /// The primary taskbar rectangle. A window resting just above it is what identifies it as a
-    /// tray flyout rather than an ordinary window that happened to open at the same moment.
-    /// </param>
-    /// <param name="primaryMonitor">
-    /// The primary monitor rectangle, used to tell a flyout from a shell host window that happens
-    /// to be nearly as tall as the screen.
-    /// </param>
-    /// <param name="primaryPoint">The primary-screen point the click was routed to.</param>
-    /// <param name="mirrorPoint">The screen point on the mirror that the user actually clicked.</param>
-    /// <param name="window">How long to keep watching.</param>
-    internal void Arm(
-        PixelRect mirrorBounds,
-        PixelRect monitorWorkArea,
-        PixelRect primaryTaskbar,
-        PixelRect primaryMonitor,
-        (int X, int Y) primaryPoint,
-        (int X, int Y) mirrorPoint,
-        TimeSpan window)
-    {
-        _armed = new ArmedRelocation(
-            mirrorBounds,
-            monitorWorkArea,
-            primaryTaskbar,
-            primaryMonitor,
-            primaryPoint,
-            mirrorPoint,
-            DateTimeOffset.UtcNow + window);
-    }
-
-    /// <summary>Raised after a flyout has been moved onto a mirror.</summary>
+    /// <summary>Raised the first time a click's popup is moved onto the clicked monitor.</summary>
     internal event EventHandler<FlyoutRelocatedEventArgs>? FlyoutRelocated;
 
-    /// <summary>Stops watching.</summary>
+    /// <summary>
+    /// Starts following a click routed from a mirror. Anything still followed from an earlier
+    /// click is forgotten.
+    /// </summary>
+    /// <param name="context">The clicked monitor and icon.</param>
+    internal void Arm(RelocationContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (_disposed)
+        {
+            return;
+        }
+
+        _session.Arm(context, DateTimeOffset.UtcNow);
+        _sinceClick.Restart();
+        _loggedIgnores.Clear();
+        _processNames.Clear();
+        _movedCount = 0;
+        _reportedFirstMove = false;
+
+        InstallSessionHooks();
+        ScheduleEnd();
+    }
+
+    /// <summary>Stops following the current click.</summary>
     internal void Disarm()
     {
-        _armed = null;
+        EndSession(logSummary: false);
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (_menuHook != 0)
+        if (_disposed)
         {
-            _ = NativeMethods.UnhookWinEvent(_menuHook);
-            _menuHook = 0;
+            return;
         }
 
-        if (_showHook != 0)
+        _disposed = true;
+        EndSession(logSummary: false);
+
+        foreach (nint hook in _permanentHooks)
         {
-            _ = NativeMethods.UnhookWinEvent(_showHook);
-            _showHook = 0;
+            _ = NativeMethods.UnhookWinEvent(hook);
         }
 
-        if (_uncloakHook != 0)
-        {
-            _ = NativeMethods.UnhookWinEvent(_uncloakHook);
-            _uncloakHook = 0;
-        }
-
+        _permanentHooks.Clear();
         GC.KeepAlive(_callback);
     }
 
-    /// <summary>
-    /// Decides whether a window that just appeared is the flyout the routed right-click opened.
-    /// </summary>
-    /// <param name="className">The window's class name.</param>
-    /// <param name="bounds">The window's screen rectangle.</param>
-    /// <param name="primaryTaskbar">The primary taskbar rectangle.</param>
-    /// <param name="primaryMonitor">The primary monitor rectangle.</param>
-    /// <returns><see langword="true"/> when the window should be moved to the mirror.</returns>
-    private static bool LooksLikeATrayFlyout(
-        string className,
-        PixelRect bounds,
-        PixelRect primaryTaskbar,
-        PixelRect primaryMonitor)
+    private static PopupEvent ToPopupEvent(int eventId)
     {
-        // Checked before the class allow list, not after. A zero-sized window is never the flyout,
-        // whatever it calls itself: measured on build 26200, opening quick settings also creates a
-        // 0x0 Xaml_WindowedPopupClass, and accepting that one relocated nothing while consuming
-        // the arming, so the real panel was never moved.
-        if (bounds.IsEmpty || primaryTaskbar.IsEmpty)
+        return eventId switch
         {
-            return false;
-        }
-
-        if (_knownMenuClasses.Contains(className, StringComparer.Ordinal))
-        {
-            return true;
-        }
-
-        // Not a full-height shell host. Anything filling the screen vertically is a host window
-        // rather than a panel, with one exception that is on the allow list above: the
-        // quick-settings ControlCenterWindow really is created at the full height of the screen,
-        // 384x1032 on the reference machine, and animates its content into the corner from there.
-        if (!primaryMonitor.IsEmpty && bounds.Height > primaryMonitor.Height * 3 / 4)
-        {
-            return false;
-        }
-
-        // Resting on the taskbar, which is where a tray flyout opens and where an ordinary
-        // application window almost never happens to land.
-        int gap = primaryTaskbar.Top - bounds.Bottom;
-        if (gap is < 0 or > FlyoutGapTolerance)
-        {
-            return false;
-        }
-
-        // Horizontally inside the primary taskbar's span, and small enough to be a panel rather
-        // than a maximised window that merely stops where the taskbar starts.
-        return bounds.Left >= primaryTaskbar.Left
-               && bounds.Right <= primaryTaskbar.Right
-               && bounds.Width < primaryTaskbar.Width / 2;
+            NativeMethods.EventSystemMenuPopupStart => PopupEvent.MenuStarted,
+            NativeMethods.EventObjectUncloaked => PopupEvent.Uncloaked,
+            NativeMethods.EventObjectLocationChange => PopupEvent.Moved,
+            _ => PopupEvent.Shown,
+        };
     }
 
-    private static (int Left, int Top) TargetPosition(ArmedRelocation target, PixelRect menu, string className)
+    private static int CentreX(PixelRect rect)
     {
-        int left;
-        int top;
+        return rect.Left + (rect.Width / 2);
+    }
 
-        if (string.Equals(className, "TopLevelWindowForOverflowXamlIsland", StringComparison.Ordinal))
-        {
-            // Center the overflow flyout directly over the clicked chevron icon on the mirror
-            left = target.MirrorPoint.X - (menu.Width / 2);
-            int gap = 8;
-            top = target.MirrorBounds.Top - gap - menu.Height;
-        }
-        else
-        {
-            // Preserve the flyout's offset from the click. One that Windows aligned to the left edge of
-            // an icon should stay aligned to the left edge of the mirrored icon, not be re-centred.
-            left = target.MirrorPoint.X + (menu.Left - target.PrimaryPoint.X);
+    private nint Hook(int eventId)
+    {
+        return NativeMethods.SetWinEventHook(
+            eventId,
+            eventId,
+            0,
+            _callback,
+            0,
+            0,
+            NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
+    }
 
-            // Keep the gap the flyout chose above the primary taskbar rather than the absolute
-            // vertical offset, because the two taskbars can be different heights.
-            int gap = target.PrimaryTaskbar.IsEmpty ? 0 : target.PrimaryTaskbar.Top - menu.Bottom;
-            top = target.MirrorBounds.Top - gap - menu.Height;
-        }
-
-        PixelRect work = target.MonitorWorkArea;
-        if (!work.IsEmpty)
+    private void InstallSessionHooks()
+    {
+        if (_sessionHooks.Count > 0)
         {
-            left = Math.Clamp(left, work.Left, Math.Max(work.Left, work.Right - menu.Width));
-            top = Math.Clamp(top, work.Top, Math.Max(work.Top, work.Bottom - menu.Height));
+            return;
         }
 
-        return (left, top);
+        foreach (int eventId in new[]
+                 {
+                     NativeMethods.EventObjectLocationChange,
+                     NativeMethods.EventObjectHide,
+                     NativeMethods.EventObjectDestroy,
+                     NativeMethods.EventObjectCloaked,
+                 })
+        {
+            nint hook = Hook(eventId);
+            if (hook != 0)
+            {
+                _sessionHooks.Add(hook);
+            }
+        }
+    }
+
+    private void RemoveSessionHooks()
+    {
+        foreach (nint hook in _sessionHooks)
+        {
+            _ = NativeMethods.UnhookWinEvent(hook);
+        }
+
+        _sessionHooks.Clear();
+    }
+
+    /// <summary>
+    /// Sets a one-shot timer for the moment the session would end with no further events, so the
+    /// session hooks never outlive it. Rescheduled whenever that moment moves. A bounded timer for
+    /// a known deadline, not a poll.
+    /// </summary>
+    private void ScheduleEnd()
+    {
+        if (_session.EndsAt is not { } end)
+        {
+            return;
+        }
+
+        if (_endTimer is null)
+        {
+            _endTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+            _endTimer.Tick += OnEndTimer;
+        }
+
+        TimeSpan due = end - DateTimeOffset.UtcNow + _endTimerSlack;
+        _endTimer.Stop();
+        _endTimer.Interval = due > TimeSpan.Zero ? due : _endTimerSlack;
+        _endTimer.Start();
+    }
+
+    private void OnEndTimer(object? sender, EventArgs e)
+    {
+        _endTimer?.Stop();
+
+        if (_session.IsActive(DateTimeOffset.UtcNow))
+        {
+            ScheduleEnd();
+            return;
+        }
+
+        EndSession(logSummary: true);
+    }
+
+    private void EndSession(bool logSummary)
+    {
+        _endTimer?.Stop();
+
+        if (_sessionHooks.Count == 0 && _session.Context is null)
+        {
+            return;
+        }
+
+        if (logSummary && _log.IsEnabled)
+        {
+            _log.Write("menu", string.Create(
+                CultureInfo.InvariantCulture,
+                $"Relocation session ended {_sinceClick.ElapsedMilliseconds} ms after the click: {_movedCount} move(s)."));
+        }
+
+        _session.Disarm();
+        RemoveSessionHooks();
     }
 
     private void OnWinEvent(
@@ -306,85 +287,213 @@ internal sealed class MenuRelocator : IDisposable
         int threadId,
         int timestamp)
     {
-        if (_armed is not { } target || window == 0 || objectId != 0 || childId != 0)
+        if (window == 0 || _disposed || _session.Context is null)
         {
             return;
         }
 
-        if (DateTimeOffset.UtcNow > target.ExpiresAt)
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!_session.IsActive(now))
         {
-            _armed = null;
+            // Not from inside the callback: let it return first, then unhook.
+            _ = _dispatcher.BeginInvoke(() => EndSession(logSummary: true), DispatcherPriority.Background);
+            return;
+        }
+
+        switch (eventId)
+        {
+            case NativeMethods.EventObjectHide:
+            case NativeMethods.EventObjectDestroy:
+            case NativeMethods.EventObjectCloaked:
+                if (objectId == NativeMethods.ObjidWindow && childId == 0 && _session.Forget(window))
+                {
+                    ScheduleEnd();
+                }
+
+                return;
+
+            case NativeMethods.EventSystemMenuPopupStart:
+                // Measured on build 26200: this event arrives with idObject -4 (OBJID_CLIENT) and
+                // idChild -45, so it must not get the OBJID_WINDOW filter below. The earlier
+                // relocator applied it, and this hook never delivered a single menu.
+                break;
+
+            default:
+                // Show, uncloak and location changes also arrive for parts of windows (the caret,
+                // the cursor, and the InputSite children of XAML islands with positive object ids).
+                if (objectId != NativeMethods.ObjidWindow || childId != 0)
+                {
+                    return;
+                }
+
+                break;
+        }
+
+        long style = NativeMethods.GetWindowStyle(window, NativeMethods.GwlStyle);
+        if ((style & WindowStyles.Child) != 0)
+        {
+            // A child moves with its top-level window. Dropped before anything else is read,
+            // because location changes for children are by far the most frequent event here.
             return;
         }
 
         _ = NativeMethods.GetWindowThreadProcessId(window, out int processId);
-        if (processId == _ownProcessId)
+
+        var candidate = new PopupCandidate(
+            window,
+            NativeMethods.GetWindowClassName(window),
+            NativeMethods.GetWindowBounds(window),
+            style,
+            NativeMethods.GetWindowStyle(window, NativeMethods.GwlExStyle),
+            NativeMethods.GetWindow(window, NativeMethods.GwOwner) != 0,
+            processId == _ownProcessId,
+            NativeMethods.IsWindowVisible(window),
+            IsCloaked(window),
+            ToPopupEvent(eventId));
+
+        RelocationStep step = _session.Observe(candidate, now);
+
+        switch (step.Kind)
         {
-            return;
+            case RelocationStepKind.Move:
+                Move(candidate, step, processId);
+                break;
+
+            case RelocationStepKind.Ignore:
+                LogIgnored(candidate, step, processId);
+                break;
+
+            case RelocationStepKind.Inactive:
+            default:
+                break;
         }
+    }
 
-        string className = NativeMethods.GetWindowClassName(window);
-        PixelRect menu = NativeMethods.GetWindowBounds(window);
+    /// <summary>Moves a window and records the move.</summary>
+    /// <param name="candidate">The window as read.</param>
+    /// <param name="step">The session's decision.</param>
+    /// <param name="processId">The window's process.</param>
+    /// <remarks>
+    /// The overflow flyout keeps the treatment gitWRLD999 gave it in <c>fb083f4</c>,
+    /// <c>HWND_TOPMOST</c> with <c>SWP_SHOWWINDOW</c>, which that commit records as needed to keep
+    /// its DirectComposition content rendering after the move. Every other window keeps its
+    /// z-order: the earlier relocator made every moved window permanently topmost.
+    /// </remarks>
+    private void Move(PopupCandidate candidate, RelocationStep step, int processId)
+    {
+        bool overflow = string.Equals(candidate.ClassName, OverflowFlyoutClass, StringComparison.Ordinal);
 
-        if (!LooksLikeATrayFlyout(className, menu, target.PrimaryTaskbar, target.PrimaryMonitor))
-        {
-            // Recorded rather than dropped. The windows the Windows 11 shell and tray applications
-            // use for menus are not documented and change between updates, so the log has to say
-            // what was actually offered before anyone can judge whether it should have been taken.
-            if (_log.IsEnabled)
-            {
-                _log.Write("menu", string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Ignored a {className} at {menu} while armed: it does not have the shape of a tray flyout."));
-            }
-
-            return;
-        }
-
-        (int left, int top) = TargetPosition(target, menu, className);
+        int flags = NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate | NativeMethods.SwpNoOwnerZOrder
+                    | (overflow ? NativeMethods.SwpShowWindow : NativeMethods.SwpNoZOrder);
 
         bool moved = NativeMethods.SetWindowPos(
-            window,
-            NativeMethods.HwndTopmost,
-            left,
-            top,
+            candidate.Window,
+            overflow ? NativeMethods.HwndTopmost : 0,
+            step.Target.Left,
+            step.Target.Top,
             0,
             0,
-            NativeMethods.SwpNoSize | NativeMethods.SwpShowWindow | NativeMethods.SwpNoActivate);
+            flags);
 
-        _log.Write("menu", string.Create(
-            CultureInfo.InvariantCulture,
-            $"{(moved ? "Relocated" : "Failed to relocate")} a {className} from {menu} to ({left},{top})."));
+        int error = moved ? 0 : System.Runtime.InteropServices.Marshal.GetLastWin32Error();
 
         if (moved)
         {
-            FlyoutRelocated?.Invoke(this, new FlyoutRelocatedEventArgs(window, target.PrimaryPoint.X));
+            _movedCount++;
         }
 
-        _armed = null;
+        string correction = step.Correction > 0
+            ? string.Create(CultureInfo.InvariantCulture, $", correction {step.Correction}")
+            : string.Empty;
+
+        _log.Write("menu", string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(moved ? "Relocated" : "Failed to relocate")} a {candidate.ClassName} (pid {processId} {ProcessName(processId)}, {candidate.Event}) from {candidate.Bounds} to {step.Target}, {_sinceClick.ElapsedMilliseconds} ms after the click{correction}{(moved ? string.Empty : string.Create(CultureInfo.InvariantCulture, $", Win32 error {error}"))}."));
+
+        ScheduleEnd();
+
+        if (moved && step.Correction == 0 && !_reportedFirstMove && _session.Context is { } context)
+        {
+            _reportedFirstMove = true;
+            FlyoutRelocated?.Invoke(this, new FlyoutRelocatedEventArgs(candidate.Window, CentreX(context.PrimaryIcon)));
+        }
     }
 
-    /// <summary>Identifies a flyout that has just been moved onto a mirror.</summary>
+    /// <summary>
+    /// Records a window the session left alone, once per window and reason per click.
+    /// </summary>
+    /// <remarks>
+    /// Recorded rather than dropped. The windows tray applications use for popups are not
+    /// documented and change between updates, so the log has to say what was offered and why it
+    /// was not taken before anyone can judge whether it should have been. traymirror's own moves
+    /// and repeated rejections are left out, because they say nothing new.
+    /// </remarks>
+    private void LogIgnored(PopupCandidate candidate, RelocationStep step, int processId)
+    {
+        if (!_log.IsEnabled
+            || step.Session is SessionReason.OwnMove or SessionReason.PreviouslyRejected)
+        {
+            return;
+        }
+
+        string reason = step.Session == SessionReason.Policy
+            ? step.Verdict.Reason.ToString()
+            : step.Session.ToString();
+
+        if (!_loggedIgnores.Add((candidate.Window, reason)))
+        {
+            return;
+        }
+
+        _log.Write("menu", string.Create(
+            CultureInfo.InvariantCulture,
+            $"Left a {candidate.ClassName} (pid {processId} {ProcessName(processId)}, {candidate.Event}) at {candidate.Bounds} alone, {_sinceClick.ElapsedMilliseconds} ms after the click: {reason}. Style 0x{candidate.Style:X8}, ex 0x{candidate.ExStyle:X8}, owner {(candidate.HasOwner ? "yes" : "no")}."));
+    }
+
+    private static bool IsCloaked(nint window)
+    {
+        int hr = DwmApi.DwmGetWindowAttribute(window, DwmApi.DwmwaCloaked, out int cloaked, sizeof(int));
+        return hr >= 0 && cloaked != 0;
+    }
+
+    private string ProcessName(int processId)
+    {
+        if (_processNames.TryGetValue(processId, out string? cached))
+        {
+            return cached;
+        }
+
+        string name;
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            name = process.ProcessName;
+        }
+        catch (ArgumentException)
+        {
+            name = "exited";
+        }
+        catch (InvalidOperationException)
+        {
+            name = "unknown";
+        }
+
+        _processNames[processId] = name;
+        return name;
+    }
+
+    /// <summary>Identifies a popup that has just been moved onto a mirror's monitor.</summary>
     /// <param name="window">The relocated window.</param>
     /// <param name="primaryX">
-    /// The primary-screen x of the routed click that opened it, which is how the controller tells
-    /// a second click on the same icon from a click on a different one.
+    /// The primary-screen x of the centre of the icon that opened it, so a second click on the
+    /// same icon can be recognised as a request to close it.
     /// </param>
     internal sealed class FlyoutRelocatedEventArgs(nint window, int primaryX) : EventArgs
     {
         /// <summary>Gets the relocated window.</summary>
         internal nint Window { get; } = window;
 
-        /// <summary>Gets the primary-screen x of the click that opened it.</summary>
+        /// <summary>Gets the primary-screen x of the icon that opened it.</summary>
         internal int PrimaryX { get; } = primaryX;
     }
-
-    private sealed record ArmedRelocation(
-        PixelRect MirrorBounds,
-        PixelRect MonitorWorkArea,
-        PixelRect PrimaryTaskbar,
-        PixelRect PrimaryMonitor,
-        (int X, int Y) PrimaryPoint,
-        (int X, int Y) MirrorPoint,
-        DateTimeOffset ExpiresAt);
 }

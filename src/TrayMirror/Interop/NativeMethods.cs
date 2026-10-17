@@ -104,9 +104,10 @@ internal static class NativeMethods
     internal const int SmCxVirtualScreen = 78;
     internal const int SmCyVirtualScreen = 79;
 
-    // WinEvent hooks, both registered out of process. Neither loads anything into Explorer.
+    // WinEvent hooks, all registered out of process. None loads anything into Explorer.
     internal const int EventSystemMenuPopupStart = 0x0006;
     internal const int EventSystemForeground = 0x0003;
+    internal const int EventObjectDestroy = 0x8001;
     internal const int EventObjectShow = 0x8002;
     internal const int EventObjectHide = 0x8003;
     internal const int EventObjectLocationChange = 0x800B;
@@ -114,6 +115,12 @@ internal static class NativeMethods
     internal const int EventObjectUncloaked = 0x8018;
     internal const int WineventOutOfContext = 0x0000;
     internal const int WineventSkipOwnProcess = 0x0002;
+
+    // OBJID_WINDOW: a WinEvent about the window itself rather than a part of it.
+    internal const int ObjidWindow = 0;
+
+    // GetWindow commands.
+    internal const int GwOwner = 4;
 
     // Notification icon.
     internal const int NimAdd = 0x00000000;
@@ -189,6 +196,9 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     internal static extern nint GetWindowLongPtr(nint window, int index);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    internal static extern nint GetWindow(nint window, int command);
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     internal static extern nint SetWindowLongPtr(nint window, int index, nint value);
@@ -367,6 +377,20 @@ internal static class NativeMethods
         }
 
         return rect.ToPixelRect();
+    }
+
+    /// <summary>Reads a window's style or extended style as its 32 bits, without sign extension.</summary>
+    /// <param name="window">The window handle.</param>
+    /// <param name="index"><see cref="GwlStyle"/> or <see cref="GwlExStyle"/>.</param>
+    /// <returns>The style bits, or zero when they cannot be read.</returns>
+    /// <remarks>
+    /// The styles are 32-bit values returned in a pointer-sized integer, and <c>WS_POPUP</c> is the
+    /// top bit, so on x64 the raw value can arrive sign extended. Masking to 32 bits makes it
+    /// compare equal to the constants in <c>TrayMirror.Core.Relocation.WindowStyles</c>.
+    /// </remarks>
+    internal static long GetWindowStyle(nint window, int index)
+    {
+        return GetWindowLongPtr(window, index) & 0xFFFFFFFFL;
     }
 
     /// <summary>Reads a window class name.</summary>
