@@ -69,6 +69,10 @@ internal static class NativeMethods
     internal const int SwpNoOwnerZOrder = 0x0200;
     internal static readonly nint HwndTopmost = -1;
 
+    // Per thread: whether EnsureDefaultDesktop has already run on it.
+    [ThreadStatic]
+    private static bool _desktopAttempted;
+
     // Window messages traymirror reacts to.
     internal const int WmDestroy = 0x0002;
     internal const int WmClose = 0x0010;
@@ -439,19 +443,39 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetThreadDesktop(nint hDesktop);
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Desktop switch is best-effort fallback.")]
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseDesktop(nint hDesktop);
+
+    /// <summary>
+    /// Attaches the calling thread to the interactive "Default" desktop, once per thread.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Called by the UI Automation and window lookups on thread-pool threads (from <c>e354a9f</c>).
+    /// It used to open a new desktop handle on every call and never close it, which leaked a handle
+    /// per rebuild and per left click.
+    /// </para>
+    /// <para>
+    /// Now each thread does it once. When <c>SetThreadDesktop</c> succeeds the handle stays open,
+    /// because <c>CloseDesktop</c> fails while a thread of the process uses that desktop. When it
+    /// fails, which is documented for any thread that already owns windows or hooks such as the UI
+    /// thread, the handle is closed and the thread is not tried again.
+    /// </para>
+    /// </remarks>
     internal static void EnsureDefaultDesktop()
     {
-        try
+        if (_desktopAttempted)
         {
-            nint hDesk = OpenDesktop("Default", 0, false, 0x01FF);
-            if (hDesk != 0)
-            {
-                _ = SetThreadDesktop(hDesk);
-            }
+            return;
         }
-        catch (Exception)
+
+        _desktopAttempted = true;
+
+        nint desktop = OpenDesktop("Default", 0, false, 0x01FF);
+        if (desktop != 0 && !SetThreadDesktop(desktop))
         {
+            _ = CloseDesktop(desktop);
         }
     }
 }
