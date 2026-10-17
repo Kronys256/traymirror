@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Credits
+
+- Lattice Labs: the repository scaffold, the design spec, and the CI and release workflows
+  (`b7c219c`).
+- Kronys: the three projects and everything listed below up to the gitWRLD999 entries
+  (`d73964f`), written in an earlier fork that was later deleted.
+- gitWRLD999: the v0.1.0 fixes (`a7f64ad` to `e354a9f`, upstream PR #6), which carried the code
+  above forward after that fork was deleted.
+- Dependabot: the GitHub Actions bumps from upstream PRs #1 to #5.
+
 ## [Unreleased]
 
 ### Added
@@ -32,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-monitor overrides, and a tray menu of exactly: Reload config, Start with Windows, Open config
   file, Open diagnostics log, Exit.
 
+- Development scripts under `tools/`: `verify.ps1` (the full local gate), `check-prose.ps1` (the
+  CI prose gate plus the house rules CI does not check), `screenshot.ps1` (one capture per monitor)
+  and `resources.ps1` (handle, GDI and USER object counts). The application never calls them.
+
 ### Fixed
 
 - A second click on a mirrored icon whose flyout was already open bounced the flyout to the primary
@@ -47,6 +61,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Target framework back to `net10.0-windows10.0.22621.0` and `global.json` back to the 10.0.302
+  pin with `latestFeature`, after gitWRLD999's commit `a7f64ad` had moved both to .NET 9. .NET 9
+  support ends on 10 November 2026.
+- NuGet lock files are committed again and the restore is locked in CI. Both shipped projects set
+  `EnableSingleFileAnalyzer` and the build restores for `win-x64`, so the release workflow's
+  single-file publish passes the locked restore.
+- GitHub Actions: `checkout` 7, `setup-dotnet` 6, `cache` 6, `upload-artifact` 7,
+  `download-artifact` 8 (Dependabot).
+- From gitWRLD999's v0.1.0: the hidden-icons overflow flyout
+  (`TopLevelWindowForOverflowXamlIsland`) is relocated onto the mirror, caught through
+  `EVENT_OBJECT_UNCLOAKED` as well as `EVENT_OBJECT_SHOW` (`fb083f4`).
+- From gitWRLD999's v0.1.0: the legacy `TrayNotifyWnd` left edge is a hard floor for the strip, so
+  it cannot cross into pinned task buttons (`a13c406`).
+- From gitWRLD999's v0.1.0: background threads and UI Automation workers attach to the default
+  desktop, and unhandled exceptions are written to `%TEMP%\traymirror_crash.txt` (`e354a9f`).
 - A left-click on a mirrored icon now activates the real tray icon through UI Automation's
   `InvokePattern` instead of warping the cursor and synthesising a click with `SendInput`. Measured
   on build 26200: every tray element exposes the pattern, invoking one opens its flyout, and the
@@ -83,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   observed on build 26200 there may not be one: a single failed read left the mirrors hidden with
   the desktop otherwise idle. A failed read is now retried up to five times, one second apart, and
   gives up in favour of waiting for a shell event after that.
+
+- From gitWRLD999's v0.1.0: Explorer's transparent backdrop and dismissal surfaces, raised when a
+  shell flyout opens, were taken for full-screen applications and hid the mirrors.
+  `FullScreenWatcher` now ignores them (`4fe861f`).
+- From gitWRLD999's v0.1.0: a dismissed XAML flyout is cloaked rather than hidden, so it still
+  read as open and the next click was treated as a dismissal. The open check now reads
+  `DWMWA_CLOAKED` (`3d7b477`).
 
 ### Known limits
 
