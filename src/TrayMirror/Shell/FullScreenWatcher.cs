@@ -73,7 +73,6 @@ internal sealed class FullScreenWatcher : IDisposable
     private readonly NativeMethods.WinEventProc _foregroundCallback;
     private readonly NativeMethods.WinEventProc _locationCallback;
     private readonly int _ownProcessId;
-    private int _explorerProcessId;
 
     private nint _foregroundHook;
     private nint _locationHook;
@@ -133,7 +132,7 @@ internal sealed class FullScreenWatcher : IDisposable
     /// </summary>
     internal void Evaluate()
     {
-        HashSet<string> found = Sweep();
+        HashSet<string> found = Sweep(out List<string> coverers);
 
         if (found.SetEquals(_monitors))
         {
@@ -143,7 +142,15 @@ internal sealed class FullScreenWatcher : IDisposable
         string before = Describe(_monitors);
         _monitors = found;
 
+        // Logged only when the set changes. Every sweep used to log every covering window, and a
+        // sweep runs on each location change of the foreground window: measured at about 50 lines
+        // in 80 ms while a screenshot tool's overlay was up.
         _log.Write("fullscreen", $"Monitors running a full-screen application: {Describe(found)} (was {before}).");
+        foreach (string coverer in coverers)
+        {
+            _log.Write("fullscreen", coverer);
+        }
+
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -167,19 +174,30 @@ internal sealed class FullScreenWatcher : IDisposable
         return monitors.Count == 0 ? "none" : string.Join(", ", monitors);
     }
 
-    private HashSet<string> Sweep()
+    private HashSet<string> Sweep(out List<string> coverers)
     {
         IReadOnlyList<MonitorInfo> monitors = MonitorEnumerator.Enumerate();
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var covering = new List<string>();
+        coverers = covering;
 
         if (monitors.Count == 0)
         {
             return found;
         }
 
+        // Read on every sweep, not cached: Explorer gets a new process when it restarts, and a
+        // cached id would then stop excluding its shell surfaces.
+        int explorerProcessId = 0;
+        nint primaryTaskbar = TaskbarWindows.FindPrimary();
+        if (primaryTaskbar != 0)
+        {
+            _ = NativeMethods.GetWindowThreadProcessId(primaryTaskbar, out explorerProcessId);
+        }
+
         bool Callback(nint window, nint data)
         {
-            if (!IsCandidate(window, out string className, out int processId))
+            if (!IsCandidate(window, explorerProcessId, out string className, out int processId))
             {
                 return true;
             }
@@ -195,10 +213,7 @@ internal sealed class FullScreenWatcher : IDisposable
                 if (FullScreenDetector.CoversMonitor(bounds, monitor.Bounds))
                 {
                     _ = found.Add(monitor.DeviceName);
-                    if (_log.IsEnabled)
-                    {
-                        _log.Write("fullscreen", $"Monitor {monitor.DeviceName} covered by [{className}] (pid {processId}, bounds {bounds}).");
-                    }
+                    covering.Add($"Monitor {monitor.DeviceName} covered by [{className}] (pid {processId}, bounds {bounds}).");
                 }
             }
 
@@ -212,7 +227,7 @@ internal sealed class FullScreenWatcher : IDisposable
         return found;
     }
 
-    private bool IsCandidate(nint window, out string className, out int processId)
+    private bool IsCandidate(nint window, int explorerProcessId, out string className, out int processId)
     {
         className = string.Empty;
         processId = 0;
@@ -239,16 +254,7 @@ internal sealed class FullScreenWatcher : IDisposable
         // Explorer windows that cover a monitor are almost always shell surfaces (desktop, taskbar,
         // backdrop overlays, start menu, flyouts). The only Explorer window that is a true full-screen
         // application is a full-screen File Explorer window ("CabinetWClass").
-        if (_explorerProcessId == 0)
-        {
-            nint primary = TaskbarWindows.FindPrimary();
-            if (primary != 0)
-            {
-                _ = NativeMethods.GetWindowThreadProcessId(primary, out _explorerProcessId);
-            }
-        }
-
-        if (_explorerProcessId != 0 && processId == _explorerProcessId)
+        if (explorerProcessId != 0 && processId == explorerProcessId)
         {
             if (!string.Equals(className, "CabinetWClass", StringComparison.Ordinal))
             {
