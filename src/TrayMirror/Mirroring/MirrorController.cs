@@ -34,7 +34,6 @@ namespace TrayMirror.Mirroring;
 internal sealed class MirrorController : IDisposable
 {
     private static readonly TimeSpan _quietWindow = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan _tickInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan _cursorRestoreDelay = TimeSpan.FromMilliseconds(120);
 
     /// <summary>
@@ -113,10 +112,10 @@ internal sealed class MirrorController : IDisposable
         _fullScreen.Changed += OnFullScreenChanged;
         _relocator.FlyoutRelocated += OnFlyoutRelocated;
 
-        _tick = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
-        {
-            Interval = _tickInterval,
-        };
+        // One-shot, set for the moment the coalescer will release a rebuild. It replaced a timer
+        // that ticked every 100 ms for the life of the process to ask, which woke the UI thread
+        // ten times a second with nothing to do.
+        _tick = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
 
         _tick.Tick += OnTick;
     }
@@ -140,7 +139,6 @@ internal sealed class MirrorController : IDisposable
     /// <summary>Starts watching for changes and builds the first set of mirrors.</summary>
     internal void Start()
     {
-        _tick.Start();
         RequestRebuild(RebuildReasons.Configuration);
     }
 
@@ -152,6 +150,21 @@ internal sealed class MirrorController : IDisposable
     internal void RequestRebuild(RebuildReasons reason)
     {
         _coalescer.Request(reason, DateTimeOffset.UtcNow);
+        ScheduleTick();
+    }
+
+    /// <summary>Sets the one-shot timer for when the pending rebuild is due, if one is pending.</summary>
+    private void ScheduleTick()
+    {
+        if (_disposed || _coalescer.DueAt is not { } due)
+        {
+            return;
+        }
+
+        TimeSpan wait = due - DateTimeOffset.UtcNow;
+        _tick.Stop();
+        _tick.Interval = wait > TimeSpan.Zero ? wait : TimeSpan.FromMilliseconds(1);
+        _tick.Start();
     }
 
     /// <inheritdoc/>
@@ -192,8 +205,18 @@ internal sealed class MirrorController : IDisposable
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (_rebuildInFlight || !_coalescer.TryTake(DateTimeOffset.UtcNow, out RebuildReasons reasons))
+        _tick.Stop();
+
+        // A rebuild still running picks up anything pending when it finishes.
+        if (_rebuildInFlight)
         {
+            return;
+        }
+
+        if (!_coalescer.TryTake(DateTimeOffset.UtcNow, out RebuildReasons reasons))
+        {
+            // A later request moved the due time; wait for that instead.
+            ScheduleTick();
             return;
         }
 
@@ -299,6 +322,9 @@ internal sealed class MirrorController : IDisposable
         finally
         {
             _rebuildInFlight = false;
+
+            // Requests that arrived while this rebuild ran were held back by OnTick.
+            ScheduleTick();
         }
     }
 

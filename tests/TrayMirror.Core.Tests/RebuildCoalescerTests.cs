@@ -91,6 +91,32 @@ public class RebuildCoalescerTests
     }
 
     [Fact]
+    public void DueAt_IsNull_WhenNothingIsPending()
+    {
+        var coalescer = new RebuildCoalescer(_window);
+
+        Assert.Null(coalescer.DueAt);
+    }
+
+    [Fact]
+    public void DueAt_MovesWithEachRequest_AndIsWhenTryTakeSucceeds()
+    {
+        // The shell sets a one-shot timer for DueAt instead of ticking every 100 ms to ask.
+        var coalescer = new RebuildCoalescer(_window);
+
+        coalescer.Request(RebuildReasons.DisplayChange, _start);
+        Assert.Equal(_start + _window, coalescer.DueAt);
+
+        coalescer.Request(RebuildReasons.DisplayChange, _start + TimeSpan.FromMilliseconds(100));
+        DateTimeOffset due = coalescer.DueAt!.Value;
+        Assert.Equal(_start + TimeSpan.FromMilliseconds(350), due);
+
+        Assert.False(coalescer.TryTake(due - TimeSpan.FromTicks(1), out _));
+        Assert.True(coalescer.TryTake(due, out _));
+        Assert.Null(coalescer.DueAt);
+    }
+
+    [Fact]
     public void Constructor_RejectsANegativeWindow()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new RebuildCoalescer(TimeSpan.FromSeconds(-1)));

@@ -38,8 +38,8 @@ public enum RebuildReasons
 /// </para>
 /// <para>
 /// This type holds no timer of its own. The caller supplies the current time, so the quiet-window
-/// logic is tested directly rather than by sleeping. The WPF shell drives it from a dispatcher
-/// timer on the UI thread.
+/// logic is tested directly rather than by sleeping. The WPF shell drives it from a one-shot
+/// dispatcher timer set for <see cref="DueAt"/>, so nothing runs while nothing is pending.
 /// </para>
 /// </remarks>
 public sealed class RebuildCoalescer
@@ -69,6 +69,16 @@ public sealed class RebuildCoalescer
 
     /// <summary>Gets a value indicating whether a rebuild is waiting to be taken.</summary>
     public bool HasPending => Pending != RebuildReasons.None;
+
+    /// <summary>
+    /// Gets the earliest time at which <see cref="TryTake"/> will release the pending rebuild, or
+    /// <see langword="null"/> when nothing is pending.
+    /// </summary>
+    /// <remarks>
+    /// The shell sets a one-shot timer for this moment, rather than ticking on a fixed interval
+    /// to ask. A later request moves it, which is the quiet window restarting.
+    /// </remarks>
+    public DateTimeOffset? DueAt => HasPending ? _lastRequest + QuietWindow : null;
 
     /// <summary>
     /// Records an invalidating event and restarts the quiet window.
