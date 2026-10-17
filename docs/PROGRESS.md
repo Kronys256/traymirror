@@ -4,12 +4,29 @@ Working log for the fork, so a new session can resume without rediscovering anyt
 
 ## Current phase
 
-Phase 0 approved 2026-10-17. Phase 1 approved 2026-10-17, including the partial rewrite of `MenuRelocator`. Phase 2 approved 2026-10-17. Phase 3 (mirror on the test machine) done on branch
-`phase/3-mirror`, waiting for "OK phase 3". Nothing pushed. Result: the mirror is correct as is
+Phase 0 approved 2026-10-17. Phase 1 approved 2026-10-17, including the partial rewrite of
+`MenuRelocator`. Phases 2 and 3 approved 2026-10-17. Phase 4 (relocation) implemented on branch
+`phase/4-relocation`,
+waiting for "OK phase 4". Nothing pushed. Results in `docs/TEST-MATRIX.md` (after phase 4, and the
+full-screen section). The owner allowed Claude to stop and restart traymirror itself and to run
+`tools/matrix.ps1` without asking each time.
+
+Open after phase 4, decisions for the owner:
+- Explorer's XAML popups (volume context menu, input language tooltip) cannot be relocated: the
+  shell re-anchors them within milliseconds. Documented limit unless the owner wants a different
+  approach.
+- With a full-screen application on the primary, quick settings opened from a mirror brings the
+  primary taskbar up over it until the user clicks back. The only remaining fix found is
+  `AttachThreadInput` with the panel's thread, which Microsoft discourages and which could block
+  the UI thread; not done without the owner's decision.
+- KDriveProgress (the owner's own app) reopens its window where it last was.
+
+Phase 3 result: the mirror is correct as is
 (268x48 at (3494,1032), flush against the AOC's clock, live), so no configuration-specific fix was
 needed. The relocation baseline and the measured facts are in `docs/TEST-MATRIX.md`.
 
-Carried into phase 4 from the baseline:
+Carried into phase 4 from the baseline (all handled in phase 4, apart from the limits listed above
+and the `FullScreenWatcher` item, which stays for phases 5 and 6):
 - `EVENT_SYSTEM_MENUPOPUPSTART` arrives with `idObject = -4`, so the current filter drops it.
 - XAML popups are shown at 0x0 and sized later; Chromium and CEF menus overlap the taskbar.
 - The KDriveProgress right click (row 7) left no trace in the log; instrument it.

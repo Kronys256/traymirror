@@ -547,6 +547,17 @@ win.
   `EVENT_OBJECT_SHOW` and, since `fb083f4`, `EVENT_OBJECT_UNCLOAKED` for the overflow flyout.
 - Build 26200 is Windows 11 **25H2**, not 24H2.
 - Phase 3 (the overflow flyout) is partly implemented since `fb083f4`; it is not "not done".
+- **Relocation no longer uses a class allow list.** Since phase 4 the decision is generic and lives
+  in `TrayMirror.Core.Relocation` (`PopupPolicy`, `PopupAnchor`, `RelocationSession`, tested), and
+  `MenuRelocator` is an adapter. The sections above on the allow list and on two hooks describe the
+  earlier design. Today: three permanent out-of-process hooks (`EVENT_SYSTEM_MENUPOPUPSTART`,
+  `EVENT_OBJECT_SHOW`, `EVENT_OBJECT_UNCLOAKED`) plus four installed only while a click is followed
+  (`EVENT_OBJECT_LOCATIONCHANGE`, `EVENT_OBJECT_HIDE`, `EVENT_OBJECT_DESTROY`,
+  `EVENT_OBJECT_CLOAKED`). `EVENT_SYSTEM_MENUPOPUPSTART` arrives with `idObject` -4, so it must not
+  be filtered on `OBJID_WINDOW`. Measured limits are in `docs/TEST-MATRIX.md`.
+- The wheel over the mirrored quick-settings group sets the volume through Core Audio and is not
+  routed with `SendInput`; right and middle clicks are not routed while a full-screen application
+  covers the primary taskbar.
 - The target is `net10.0-windows10.0.22621.0` again (`a7f64ad` had moved it to net9.0), and
   NuGet lock files are committed. Both shipped projects set `EnableSingleFileAnalyzer`, which is
   what lets the release's single-file publish pass the locked restore.
@@ -569,3 +580,4 @@ win.
   Update it at the end of every phase.
 - `docs/AUDIT.md` is the phase 0 audit of the integrated code.
 - `tools/verify.ps1` runs the full local gate. Run it before every commit.
+- `tools/matrix.ps1` runs the relocation matrix by driving the mouse; traymirror must be running.

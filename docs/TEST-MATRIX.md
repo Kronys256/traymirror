@@ -63,3 +63,36 @@ line was not committed.
   (`OneDriveReactNativeWin32WindowClass` 360x640) and kDrive (`Qt623QWindowIcon` 440x575) were
   relocated. A `Chrome_WidgetWin_1` 391x26 at x=45, far from the tray, was **relocated by mistake**.
   The tray strip was re-read about 400 times a day.
+
+## Relocation after phase 4 (2026-10-17)
+
+Run with `tools/matrix.ps1` on the test machine, which clicks the mirror itself, diffs the visible
+windows, captures the screen before and after closing, and samples the popup every 5 ms while it
+closes. Rows marked "owner" were also checked by hand. "Before" is the baseline above.
+
+| # | Icon | Action | Before | After | Evidence |
+|---|---|---|---|---|---|
+| 1 | Volume | Left | Secondary, needed three clicks to close | **Secondary, closes on the second click** (Escape) | log, screenshots |
+| 2 | Volume | Right | Primary | **Primary (limit)**: Explorer re-anchors the XAML menu to the real taskbar 2 to 8 ms after each move; traymirror now gives up after one correction instead of fighting | log `Anchored` |
+| 3 | Volume | Wheel | Cursor jumped to the primary, tooltip there | **Volume changes, cursor never moves**, no tooltip (owner's choice) | log, owner |
+| 3b | Network | Wheel | n/a | Volume changes; Windows does the same on the real network icon | owner |
+| 4 | Network | Left | Secondary, three clicks to close | **Secondary, closes on the second click** | log, screenshots |
+| 5 | Input language | Left | Primary | **List on the secondary**; the language tooltip stays on the primary (same XAML re-anchoring as row 2) | screenshot, owner |
+| 6 | KDriveProgress | Left | Secondary | Secondary. Note: clicking its real icon on the primary also opens it on the secondary, because the app reopens its window where it last was; traymirror does not move that window (it is a main window: caption, `WS_EX_APPWINDOW`) | log, owner |
+| 7 | KDriveProgress | Right | Primary | **Secondary** | harness, owner |
+| 8 | Steam | Right | Primary | **Secondary**, no flash on closing (it moves itself back as it closes and is put back) | harness samples, owner |
+| 9 | Discord | Right | Primary | **Secondary** | harness, owner |
+| 10 | Windows Update | Right | Secondary | Secondary | harness, owner |
+| 11 | Overflow chevron, then Bluetooth inside it | Left, right | Secondary | Secondary, closes on the second click | harness, owner |
+| 12 | Steam on the real primary taskbar | Right | Primary | Primary, nothing armed, nothing moved | harness, owner |
+
+## With a full-screen application on the primary (2026-10-17)
+
+A full-screen video in Opera on the iiyama, traymirror on the AOC.
+
+| Case | Result |
+|---|---|
+| Quick settings from the mirror | Opens on the secondary and closes on the second click. **Limit:** the primary taskbar comes up over the video while the panel is open, and stays up after it closes until the user clicks back into the video or any other window. The shell hides the taskbar only while something other than itself has the foreground; the panel takes the foreground and returns it to the shell, and `SetForegroundWindow` is refused while the panel is open, so traymirror cannot give it back. The log line for the dismissal records this. |
+| Overflow flyout from the mirror | Opens on the secondary, closes on the second click, foreground handed back. |
+| Right click on the mirror | **Not routed** while the primary taskbar is covered, because the synthesised click would land on the full-screen application. Logged as such. |
+| Mirror itself | Stays visible, as designed (full screen on the primary does not hide the secondary's mirror). The tray strip read failed three times while the video went full screen and recovered through the bounded retry within about 4 s. |
