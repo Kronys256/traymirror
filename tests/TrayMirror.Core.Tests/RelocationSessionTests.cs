@@ -175,12 +175,59 @@ public class RelocationSessionTests
     [Fact]
     public void Observe_StopsContesting_AfterTheSnapBackWindow()
     {
-        RelocationSession session = ArmedOnSteam();
+        var session = new RelocationSession(RelocationTimings.Default with { SnapBackWindow = TimeSpan.FromSeconds(1) });
+        session.Arm(ClickOn(TestMachineGeometry.Steam), _click);
         _ = session.Observe(Popup(SteamMenu), At(80));
 
         RelocationStep late = session.Observe(Popup(SteamMenu, moved: true), At(1081));
 
         Assert.Equal(SessionReason.Settled, late.Session);
+    }
+
+    [Fact]
+    public void Observe_PutsBackAMenuThatReturnsToThePrimaryAsItCloses()
+    {
+        // Measured on Steam: its menu moved itself back to the primary 1.6 s after the click, as
+        // it closed, and flashed there while a one-second watch was already over.
+        RelocationSession session = ArmedOnSteam();
+        _ = session.Observe(Popup(SteamMenu), At(70));
+
+        RelocationStep closing = session.Observe(Popup(SteamMenu, moved: true), At(1605));
+
+        Assert.Equal(RelocationStepKind.Move, closing.Kind);
+    }
+
+    [Fact]
+    public void Observe_GivesUpOnAWindowItsOwnerReAnchors()
+    {
+        // Measured on Explorer's XAML popups: back at the same rectangle 2 to 8 ms after each move.
+        var popup = new PixelRect(1645, 913, 1918, 1038);
+        var session = new RelocationSession();
+        session.Arm(ClickOn(TestMachineGeometry.Volume), _click);
+
+        RelocationStep moved = session.Observe(Popup(popup, "Xaml_WindowedPopupClass"), At(11));
+        RelocationStep first = session.Observe(Popup(popup, "Xaml_WindowedPopupClass", moved: true), At(15));
+        RelocationStep second = session.Observe(Popup(popup, "Xaml_WindowedPopupClass", moved: true), At(20));
+        RelocationStep later = session.Observe(Popup(popup, "Xaml_WindowedPopupClass", moved: true), At(400));
+
+        Assert.Equal(RelocationStepKind.Move, moved.Kind);
+        Assert.Equal(1, first.Correction);
+        Assert.Equal(SessionReason.Anchored, second.Session);
+        Assert.Equal(SessionReason.PreviouslyRejected, later.Session);
+    }
+
+    [Fact]
+    public void Observe_KeepsCorrectingAWindowThatReturnsOnceThenMovesOn()
+    {
+        // Measured on Steam: back at its first rectangle 6 ms after the move, then somewhere new.
+        RelocationSession session = ArmedOnSteam();
+        _ = session.Observe(Popup(SteamMenu), At(70));
+
+        RelocationStep first = session.Observe(Popup(SteamMenu, moved: true), At(76));
+        RelocationStep second = session.Observe(Popup(SteamMenu.Offset(2, -6), moved: true), At(85));
+
+        Assert.Equal(1, first.Correction);
+        Assert.Equal(2, second.Correction);
     }
 
     [Fact]

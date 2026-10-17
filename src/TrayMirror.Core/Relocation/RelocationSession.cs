@@ -18,27 +18,51 @@ namespace TrayMirror.Core.Relocation;
 /// How many times one window is put back before traymirror stops contesting it.
 /// </param>
 /// <param name="MaxWindows">How many windows one click may move.</param>
+/// <param name="ImmediateSnapBack">
+/// A return to exactly the rectangle the window was taken from, this soon after the move, means
+/// its owner re-anchors it rather than merely repositioning it once.
+/// </param>
+/// <param name="MaxImmediateSnapBacks">
+/// How many immediate returns are corrected before the window is treated as anchored and left alone.
+/// </param>
 public sealed record RelocationTimings(
     TimeSpan ArmWindow,
     TimeSpan HoldWhileOpen,
     TimeSpan SnapBackWindow,
     int MaxCorrections,
-    int MaxWindows)
+    int MaxWindows,
+    TimeSpan ImmediateSnapBack,
+    int MaxImmediateSnapBacks)
 {
     /// <summary>Gets the limits traymirror uses.</summary>
     /// <remarks>
-    /// The 1.5 second arm window is the one the earlier relocator used and was measured against on
-    /// build 26200: the slowest popup in docs/TEST-MATRIX.md, Steam's, is placed about 80 ms after
-    /// the click. Three corrections in one second is enough for an application that repositions
-    /// itself once or twice while it animates in, and few enough that traymirror never ends up in
-    /// a fight with one that insists.
+    /// <para>
+    /// The 1.5 second arm window is the one the earlier relocator used. Measured on build 26200
+    /// (docs/TEST-MATRIX.md): the slowest popup, the input language list, is placed about 900 ms
+    /// after the click.
+    /// </para>
+    /// <para>
+    /// A moved window is watched for as long as it is open, not for a fixed second. Measured on
+    /// Steam: its menu moves itself back to the primary when it closes, 1.6 seconds after the
+    /// click, and flashed there because a one-second watch had already ended. Three corrections
+    /// still bound the whole exchange, so traymirror never ends up in a fight with a window that
+    /// insists.
+    /// </para>
+    /// <para>
+    /// One immediate return is corrected, because Steam's menu returns once 6 ms after being
+    /// moved and then stays put. A second one means the owner re-anchors the window: measured on
+    /// Explorer's XAML popups (the volume menu, the input language tooltip), which come back to
+    /// the same rectangle 2 to 8 ms after every move. Contesting those only makes them flicker.
+    /// </para>
     /// </remarks>
     public static RelocationTimings Default { get; } = new(
         TimeSpan.FromMilliseconds(1500),
         TimeSpan.FromSeconds(30),
-        TimeSpan.FromMilliseconds(1000),
+        TimeSpan.FromSeconds(30),
         MaxCorrections: 3,
-        MaxWindows: 8);
+        MaxWindows: 8,
+        TimeSpan.FromMilliseconds(50),
+        MaxImmediateSnapBacks: 1);
 }
 
 /// <summary>What a <see cref="RelocationSession"/> asks the shell to do.</summary>
@@ -86,6 +110,12 @@ public enum SessionReason
 
     /// <summary>The window has been put back the maximum number of times.</summary>
     CorrectionLimit,
+
+    /// <summary>
+    /// The window returned at once to the rectangle it was taken from, again: its owner anchors
+    /// it there, so moving it only makes it flicker.
+    /// </summary>
+    Anchored,
 }
 
 /// <summary>One decision from a <see cref="RelocationSession"/>.</summary>
@@ -248,7 +278,7 @@ public sealed class RelocationSession
         {
             case PopupVerdictKind.Relocate:
                 PixelRect target = PopupAnchor.Place(candidate.Bounds, context);
-                _moved[candidate.Window] = new Tracked(target, 0, now);
+                _moved[candidate.Window] = new Tracked(target, candidate.Bounds, 0, 0, now);
                 return new RelocationStep(RelocationStepKind.Move, SessionReason.Policy, verdict, target, 0);
 
             case PopupVerdictKind.Reject:
@@ -284,6 +314,18 @@ public sealed class RelocationSession
             return Ignore(SessionReason.Settled);
         }
 
+        int immediateSnaps = tracked.ImmediateSnaps;
+        if (bounds == tracked.Source && now - tracked.LastMovedAt <= _timings.ImmediateSnapBack)
+        {
+            immediateSnaps++;
+            if (immediateSnaps > _timings.MaxImmediateSnapBacks)
+            {
+                _ = _moved.Remove(candidate.Window);
+                _ = _rejected.Add(candidate.Window);
+                return Ignore(SessionReason.Anchored);
+            }
+        }
+
         if (tracked.Corrections >= _timings.MaxCorrections)
         {
             return Ignore(SessionReason.CorrectionLimit);
@@ -312,7 +354,7 @@ public sealed class RelocationSession
         }
 
         int correction = tracked.Corrections + 1;
-        _moved[candidate.Window] = new Tracked(target, correction, now);
+        _moved[candidate.Window] = new Tracked(target, bounds, correction, immediateSnaps, now);
         return new RelocationStep(
             RelocationStepKind.Move,
             SessionReason.Policy,
@@ -331,5 +373,16 @@ public sealed class RelocationSession
         return new RelocationStep(RelocationStepKind.Ignore, reason, default, PixelRect.Empty, 0);
     }
 
-    private readonly record struct Tracked(PixelRect Placed, int Corrections, DateTimeOffset LastMovedAt);
+    /// <summary>A window this session moved.</summary>
+    /// <param name="Placed">Where traymirror last put it.</param>
+    /// <param name="Source">Where it was when traymirror last moved it.</param>
+    /// <param name="Corrections">How many times it has been put back.</param>
+    /// <param name="ImmediateSnaps">How many times it returned at once to <paramref name="Source"/>.</param>
+    /// <param name="LastMovedAt">When traymirror last moved it.</param>
+    private readonly record struct Tracked(
+        PixelRect Placed,
+        PixelRect Source,
+        int Corrections,
+        int ImmediateSnaps,
+        DateTimeOffset LastMovedAt);
 }
