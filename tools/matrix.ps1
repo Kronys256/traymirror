@@ -313,6 +313,16 @@ foreach ($row in $matrix) {
         $popupText = '{0} {1}x{2} at ({3},{4})' -f $main.Class, $main.W, $main.H, $main.L, $main.T
         if ($popups.Count -gt 1) { $popupText += " (+$($popups.Count - 1) more)" }
     }
+    else {
+        # EnumWindows does not list windows in the immersive z-order bands, and the quick-settings
+        # ControlCenterWindow is one of them. traymirror sees it through its WinEvent hooks, so its
+        # log says where it went. Reported as such, so nobody mistakes it for a measurement here.
+        $moved = Read-LogFrom $logStart | Where-Object { $_ -match '\[menu\] Relocated a (\S+) .* to \((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\) (\d+x\d+)' } | Select-Object -Last 1
+        if ($moved -and $moved -match '\[menu\] Relocated a (\S+) .* to \((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\) (\d+x\d+)') {
+            $opened = (Get-MonitorName (([int]$Matches[2] + [int]$Matches[4]) / 2) (([int]$Matches[3] + [int]$Matches[5]) / 2)) + ' (from the log)'
+            $popupText = '{0} {1} at ({2},{3})' -f $Matches[1], $Matches[6], $Matches[2], $Matches[3]
+        }
+    }
 
     # Close, and watch the popup while it closes.
     $closed = ''
@@ -344,6 +354,13 @@ foreach ($row in $matrix) {
             $closed = if ($still) { 'still open' } else { 'closed' }
             $flash = if ($wrong -gt 0) { "seen elsewhere in $wrong samples" } else { 'none' }
         }
+        else {
+            Start-Sleep -Milliseconds 800
+            $closed = 'see the after screenshot'
+        }
+
+        # A second capture, after closing, so the result of the close is evidence too.
+        Save-Screen (Join-Path $OutDir ("row{0:00}-after.png" -f $row.N))
         Start-Sleep -Milliseconds 600
     }
 
