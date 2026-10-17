@@ -581,3 +581,6 @@ win.
 - `docs/AUDIT.md` is the phase 0 audit of the integrated code.
 - `tools/verify.ps1` runs the full local gate. Run it before every commit.
 - `tools/matrix.ps1` runs the relocation matrix by driving the mouse; traymirror must be running.
+  A full-screen application on the primary blocks right clicks by design, so do not run it then.
+- Endurance: a Debug build accepts `--stress-rebuild N`; compare `tools/resources.ps1` and
+  `tools/handle-census.ps1` before and after (results in `docs/TEST-MATRIX.md`).

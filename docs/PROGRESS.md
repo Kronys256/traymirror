@@ -6,8 +6,10 @@ Working log for the fork, so a new session can resume without rediscovering anyt
 
 Phase 0 approved 2026-10-17. Phase 1 approved 2026-10-17, including the partial rewrite of
 `MenuRelocator`. Phases 2 and 3 approved 2026-10-17. Phase 4 (relocation) approved 2026-10-17 on
-branch `phase/4-relocation`. Phase 5 (multi-monitor, DPI and lifecycle) in progress on
-`phase/5-lifecycle`. Nothing pushed. Results in `docs/TEST-MATRIX.md` (after phase 4, and the
+branch `phase/4-relocation`. Phase 5 (multi-monitor, DPI and lifecycle) implemented
+on `phase/5-lifecycle`, waiting for the owner's lifecycle checklist (`docs/TEST-MATRIX.md`) and
+"OK phase 5". Nothing pushed. The full relocation matrix is to be re-run once no full-screen video
+is playing on the primary (the run during one was contaminated and is not counted). Results in `docs/TEST-MATRIX.md` (after phase 4, and the
 full-screen section). The owner allowed Claude to stop and restart traymirror itself and to run
 `tools/matrix.ps1` without asking each time.
 

@@ -96,3 +96,45 @@ A full-screen video in Opera on the iiyama, traymirror on the AOC.
 | Overflow flyout from the mirror | Opens on the secondary, closes on the second click, foreground handed back. |
 | Right click on the mirror | **Not routed** while the primary taskbar is covered, because the synthesised click would land on the full-screen application. Logged as such. |
 | Mirror itself | Stays visible, as designed (full screen on the primary does not hide the secondary's mirror). The tray strip read failed three times while the video went full screen and recovered through the bounded retry within about 4 s. |
+
+## Endurance, phase 5 (2026-10-17)
+
+Debug build with `--stress-rebuild N`: N forced rebuilds back to back, alternating a session change
+and a taskbar recreation (each releases and re-registers every thumbnail and probes the tray), then
+a full garbage collection. Counts from `tools/resources.ps1` and `tools/handle-census.ps1`.
+
+| Run | Handles | Events | GDI | USER | Threads | Private memory |
+|---|---|---|---|---|---|---|
+| 300 rebuilds, no final GC | 1516 to 1955, about +1.2 per rebuild | not split | 27 to 27 | 35 to 38 | 23 to 21 | 95 to 164 MB, levelling off (+60, +6, +3 per 100) |
+| 200 rebuilds, then a full GC | 1516 to 1548 (+32) | +16 | 27 to 27 | stable | +8 | about 164 MB |
+| 400 rebuilds, then a full GC | 1516 to 1547 (+31) | +19 | 27 to 27 | -2 | -4 | about 162 MB |
+
+Reading: without a collection, Event handles grow because UI Automation client objects release
+their handles only when finalised. After one, the remainder is the same for 200 and 400 rebuilds,
+so it is bounded (it follows the thread pool) rather than a leak. GDI objects never move.
+
+## Lifecycle checklist (owner, phase 5)
+
+To be run by the owner, because each needs a physical or system action. Expected result for every
+row: the mirror on the AOC is present, flush against its clock, with live icons (not black), within
+a few seconds, and `%TEMP%\traymirror.log` shows a rebuild.
+
+| # | Action | Status |
+|---|---|---|
+| L1 | Restart Explorer (Task Manager, Windows Explorer, Restart) | pending |
+| L2 | Unplug and replug the AOC, or Win+P "PC screen only" then "Extend" | pending |
+| L3 | Make the AOC the main display, then the iiyama again | pending |
+| L4 | Lock (Win+L) and unlock | pending |
+| L5 | Sleep and wake | pending |
+| L6 | Full-screen video on the AOC, then leave full screen (mirror hidden, then back with icons) | pending |
+| L7 | Full-screen video on the iiyama (mirror stays visible) | checked: mirror stays visible |
+| L8 | Taskbar auto-hide on, then off | pending |
+| L9 | Light theme, then dark | pending |
+| L10 | Transparency effects off, then on | pending |
+| L11 | AOC scaling 125 %, then 100 % | pending |
+| L12 | Second iiyama attached as a third monitor | pending (when attached) |
+
+Simulated on the test machine, not yet real: posting `WM_WTSSESSION_CHANGE` (unlock) and
+`WM_POWERBROADCAST` (resume) to the message window each rebuilt the mirror about 300 ms later; a
+borderless window covering the AOC hid the mirror and, once closed, it came back with its icons; a
+second launch of traymirror was answered by a rebuild in the running instance.
