@@ -142,6 +142,40 @@ internal sealed class MirrorWindow : Window
     }
 
     /// <summary>
+    /// Moves and resizes the mirror while keeping it hidden, so it is ready to show where it
+    /// belongs.
+    /// </summary>
+    /// <param name="bounds">The target window rectangle in screen coordinates.</param>
+    /// <returns><see langword="true"/> when the window has the requested rectangle.</returns>
+    /// <remarks>
+    /// Used for a monitor whose mirror must stay hidden for now (a full-screen application on it,
+    /// or its taskbar hidden), so that its thumbnail can still be registered against the right
+    /// rectangle and showing it later is a single <see cref="PlaceAt"/>.
+    /// </remarks>
+    internal bool PlaceHidden(PixelRect bounds)
+    {
+        if (Handle == 0 || bounds.IsEmpty)
+        {
+            return false;
+        }
+
+        _ = NativeMethods.SetWindowPos(
+            Handle,
+            NativeMethods.HwndTopmost,
+            bounds.Left,
+            bounds.Top,
+            bounds.Width,
+            bounds.Height,
+            NativeMethods.SwpNoActivate | NativeMethods.SwpHideWindow | NativeMethods.SwpNoOwnerZOrder);
+
+        Bounds = NativeMethods.GetWindowBounds(Handle);
+        ClientBounds = ReadClientBounds();
+        IsMirrorVisible = false;
+
+        return !Bounds.IsEmpty;
+    }
+
+    /// <summary>
     /// Takes the mirror off screen without destroying it or its thumbnail registration.
     /// </summary>
     /// <remarks>

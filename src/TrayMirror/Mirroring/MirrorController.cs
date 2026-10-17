@@ -72,11 +72,13 @@ internal sealed class MirrorController : IDisposable
     private readonly DispatcherTimer _tick;
     private readonly Dictionary<string, MirrorWindow> _mirrors = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, MonitorInfo> _targetMonitors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AppliedThumbnail> _applied = new(StringComparer.OrdinalIgnoreCase);
 
     private TrayMirrorConfig _config = TrayMirrorConfig.Default;
     private TrayStrip _strip;
     private TrayIconLayout _layout = TrayIconLayout.Empty;
     private nint _primaryTaskbar;
+    private nint _thumbnailSource;
     private PixelRect _primaryMonitorBounds;
     private PixelRect _primaryWorkArea;
     private string _primaryDevice = string.Empty;
@@ -149,6 +151,15 @@ internal sealed class MirrorController : IDisposable
     /// <param name="reason">What happened.</param>
     internal void RequestRebuild(RebuildReasons reason)
     {
+        if (reason.HasFlag(RebuildReasons.TaskbarCreated))
+        {
+            // The old Shell_TrayWnd is gone and every thumbnail of it with it. Released now rather
+            // than at the next Apply, which only comes if the new tray can be read; until then the
+            // mirrors would show nothing, so they are hidden too.
+            ReleaseAllThumbnails();
+            HideAllMirrors();
+        }
+
         _coalescer.Request(reason, DateTimeOffset.UtcNow);
         ScheduleTick();
     }
@@ -380,9 +391,16 @@ internal sealed class MirrorController : IDisposable
         _layout = TrayIconLayout.FromButtons(boundaries.Buttons, resolved);
         _stripRetries = 0;
 
-        // Release everything first. On an Explorer restart these handles are already dead, and on
-        // every other path they are about to be replaced. One path, no special cases.
-        _thumbnails.ReleaseAll();
+        // Every handle registered against another Shell_TrayWnd is dead: that is what an Explorer
+        // restart leaves behind. Released before anything else, so no registration ever outlives
+        // its source. Registrations against the same taskbar are kept and only updated when
+        // something changed: re-registering every thumbnail on every rebuild was measured at about
+        // 400 rebuilds a day on the test machine, each one tearing every mirror down and up again.
+        if (taskbar != _thumbnailSource)
+        {
+            ReleaseAllThumbnails();
+            _thumbnailSource = taskbar;
+        }
 
         var wanted = new HashSet<string>(
             selection.Targets.Select(m => m.DeviceName),
@@ -402,41 +420,6 @@ internal sealed class MirrorController : IDisposable
             _ = secondaryBounds.TryGetValue(monitor.DeviceName, out PixelRect bar);
             probe.SecondaryClocks.TryGetValue(monitor.DeviceName, out int? clockLeft);
 
-            // A full-screen application takes the whole screen, taskbar included. Nothing else
-            // reports that: the taskbar window stays visible and keeps its rectangle, the shell
-            // just lets it be covered. Measured on build 26200. A mirror is topmost, so without
-            // this it would float over the full-screen application instead of being covered along
-            // with the bar it belongs to.
-            //
-            // Only this monitor counts. A full-screen application on the primary deliberately
-            // does not hide the mirror: watching a video full screen on one screen is exactly when
-            // having the tray still readable on the other is worth something. The strip does become
-            // a view of a tray the user cannot click through to until they leave full screen, and
-            // that is the accepted trade.
-            if (_fullScreen.IsFullScreen(monitor.DeviceName))
-            {
-                if (_mirrors.TryGetValue(monitor.DeviceName, out MirrorWindow? covered))
-                {
-                    covered.HideMirror();
-                }
-
-                continue;
-            }
-
-            // A monitor whose taskbar exists but is hidden gets no mirror until it comes back.
-            // A monitor with no secondary taskbar at all is a different case: that user has turned
-            // the feature off, and the mirror is anchored to the corner instead.
-            if (secondaries.TryGetValue(monitor.DeviceName, out nint barHandle)
-                && TaskbarWindows.IsPresentButHidden(barHandle))
-            {
-                if (_mirrors.TryGetValue(monitor.DeviceName, out MirrorWindow? hidden))
-                {
-                    hidden.HideMirror();
-                }
-
-                continue;
-            }
-
             MonitorSettings settings = _config.SettingsFor(monitor.DeviceName);
             PixelRect placement = MirrorPlacement.Compute(
                 _strip,
@@ -447,36 +430,82 @@ internal sealed class MirrorController : IDisposable
 
             if (placement.IsEmpty)
             {
-                _log.Write("rebuild", $"No usable placement was found on {monitor.DeviceName}, so its mirror is hidden.");
+                _log.Write("rebuild", $"No usable placement was found on {monitor.DeviceName}, so its mirror is closed.");
                 CloseMirror(monitor.DeviceName);
                 continue;
             }
 
+            // A full-screen application takes the whole screen, taskbar included. Nothing else
+            // reports that: the taskbar window stays visible and keeps its rectangle, the shell
+            // just lets it be covered. Measured on build 26200. A mirror is topmost, so without
+            // this it would float over the full-screen application instead of being covered along
+            // with the bar it belongs to.
+            //
+            // Only this monitor counts. A full-screen application on the primary deliberately
+            // does not hide the mirror: watching a video full screen on one screen is exactly when
+            // having the tray still readable on the other is worth something.
+            //
+            // A monitor whose taskbar exists but is hidden gets no visible mirror until it comes
+            // back. A monitor with no secondary taskbar at all is a different case: that user has
+            // turned the feature off, and the mirror is anchored to the corner instead.
+            bool hidden = _fullScreen.IsFullScreen(monitor.DeviceName)
+                          || (secondaries.TryGetValue(monitor.DeviceName, out nint barHandle)
+                              && TaskbarWindows.IsPresentButHidden(barHandle));
+
+            // Placed and registered even while hidden. Showing it again is then one SetWindowPos
+            // with the thumbnail already in place; before, a mirror hidden for a full-screen
+            // application had lost its thumbnail and came back black until the next rebuild.
             MirrorWindow mirror = EnsureMirror(monitor.DeviceName);
-            if (!mirror.PlaceAt(placement))
+            bool placed = hidden ? mirror.PlaceHidden(placement) : mirror.PlaceAt(placement);
+            if (!placed)
             {
                 _log.Write("rebuild", $"The mirror window on {monitor.DeviceName} could not be positioned.");
                 continue;
             }
 
-            if (!_thumbnails.Register(monitor.DeviceName, mirror.Handle, taskbar))
+            PixelRect destination = mirror.ClientBounds.IsEmpty ? mirror.Bounds : mirror.ClientBounds;
+            var applied = new AppliedThumbnail(destination, _strip.SourceBounds, settings.Opacity);
+
+            if (_thumbnails.Has(monitor.DeviceName)
+                && _applied.TryGetValue(monitor.DeviceName, out AppliedThumbnail? previous)
+                && previous == applied)
             {
                 continue;
             }
 
-            _ = _thumbnails.Update(
-                monitor.DeviceName,
-                mirror.ClientBounds.IsEmpty ? mirror.Bounds : mirror.ClientBounds,
-                _strip.SourceBounds,
-                settings.Opacity);
+            if (!_thumbnails.Has(monitor.DeviceName)
+                && !_thumbnails.Register(monitor.DeviceName, mirror.Handle, taskbar))
+            {
+                continue;
+            }
+
+            if (_thumbnails.Update(monitor.DeviceName, destination, _strip.SourceBounds, settings.Opacity))
+            {
+                _applied[monitor.DeviceName] = applied;
+            }
+            else
+            {
+                _ = _applied.Remove(monitor.DeviceName);
+            }
 
             if (_log.IsEnabled)
             {
                 _log.Write("rebuild", string.Create(
                     CultureInfo.InvariantCulture,
-                    $"{monitor.DeviceName}: mirror at {placement}, clock left {clockLeft?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, strip {_strip.ScreenBounds}."));
+                    $"{monitor.DeviceName}: mirror at {placement}{(hidden ? " (hidden)" : string.Empty)}, clock left {clockLeft?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, strip {_strip.ScreenBounds}."));
             }
         }
+    }
+
+    /// <summary>
+    /// Releases every thumbnail and forgets what was applied, for when the handles are dead or
+    /// about to be: a new taskbar, a session reconnect, a resume.
+    /// </summary>
+    private void ReleaseAllThumbnails()
+    {
+        _thumbnails.ReleaseAll();
+        _applied.Clear();
+        _thumbnailSource = 0;
     }
 
     private MirrorWindow EnsureMirror(string deviceName)
@@ -501,6 +530,7 @@ internal sealed class MirrorController : IDisposable
         // Unregister before the window goes away. A destroyed destination window leaves the
         // registration pointing at nothing, and the handle is then leaked for the session.
         _thumbnails.Release(deviceName);
+        _ = _applied.Remove(deviceName);
 
         if (!_mirrors.Remove(deviceName, out MirrorWindow? mirror))
         {
@@ -553,7 +583,7 @@ internal sealed class MirrorController : IDisposable
 
     private void TearDownAll()
     {
-        _thumbnails.ReleaseAll();
+        ReleaseAllThumbnails();
 
         foreach (string device in _mirrors.Keys.ToList())
         {
@@ -935,6 +965,12 @@ internal sealed class MirrorController : IDisposable
             InputRouter.RestoreCursor(origin);
         }
     }
+
+    /// <summary>What was last applied to one mirror's thumbnail, to skip a rebuild that changes nothing.</summary>
+    /// <param name="Destination">The mirror's client rectangle on screen.</param>
+    /// <param name="Source">The crop rectangle in source window coordinates.</param>
+    /// <param name="Opacity">The opacity.</param>
+    private sealed record AppliedThumbnail(PixelRect Destination, PixelRect Source, double Opacity);
 
     private sealed record ProbeResult(
         TrayBoundaries? Boundaries,

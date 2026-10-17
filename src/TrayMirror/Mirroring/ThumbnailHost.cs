@@ -36,6 +36,14 @@ internal sealed class ThumbnailHost(IDiagnosticsSink log) : IDisposable
     /// <summary>Gets the number of live registrations.</summary>
     internal int Count => _handles.Count;
 
+    /// <summary>Whether a registration is held for one mirror.</summary>
+    /// <param name="key">The monitor device name.</param>
+    /// <returns><see langword="true"/> when a thumbnail is registered for it.</returns>
+    internal bool Has(string key)
+    {
+        return _handles.ContainsKey(key);
+    }
+
     /// <summary>
     /// Registers a thumbnail for one mirror, replacing any registration already held for it.
     /// </summary>
