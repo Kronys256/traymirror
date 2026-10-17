@@ -81,8 +81,8 @@ internal sealed class MirrorController : IDisposable
     private PixelRect _primaryMonitorBounds;
     private PixelRect _primaryWorkArea;
     private string _primaryDevice = string.Empty;
-    private nint _fullScreenOnPress;
-    private nint _fullScreenBehindFlyout;
+    private nint _foregroundOnPress;
+    private nint _foregroundBeforeFlyout;
     private bool _rebuildInFlight;
     private bool _disposed;
     private nint _openFlyout;
@@ -536,38 +536,16 @@ internal sealed class MirrorController : IDisposable
         // "was this flyout open" would already have changed to no, and the click would be routed
         // as an open.
         _flyoutOpenOnPress = IsOpenFlyoutVisible();
-        _fullScreenOnPress = FullScreenForegroundOnPrimary();
+
+        // Sampled before the click opens anything, so it is the window the user was working in.
+        _foregroundOnPress = CurrentForeground();
     }
 
-    /// <summary>
-    /// Finds the full-screen window on the primary monitor when it has the foreground.
-    /// </summary>
-    /// <returns>The window, or zero.</returns>
-    /// <remarks>
-    /// The shell hides the primary taskbar only while a full-screen application has the
-    /// foreground. Measured on the test machine: opening quick settings from a mirror took the
-    /// foreground from a full-screen video on the primary, the primary taskbar came up over the
-    /// video, and it stayed there after the panel closed, because the foreground went back to the
-    /// shell rather than to the video.
-    /// </remarks>
-    private nint FullScreenForegroundOnPrimary()
+    /// <summary>Reads the foreground window.</summary>
+    /// <returns>The handle, which identifies a window and owns no resource.</returns>
+    private static nint CurrentForeground()
     {
-        if (_primaryDevice.Length == 0 || !_fullScreen.IsFullScreen(_primaryDevice))
-        {
-            return 0;
-        }
-
-        nint foreground = NativeMethods.GetForegroundWindow();
-        PixelRect bounds = NativeMethods.GetWindowBounds(foreground);
-        PixelRect primary = _primaryMonitorBounds;
-
-        bool coversPrimary = !bounds.IsEmpty
-                             && bounds.Left <= primary.Left
-                             && bounds.Top <= primary.Top
-                             && bounds.Right >= primary.Right
-                             && bounds.Bottom >= primary.Bottom;
-
-        return coversPrimary ? foreground : 0;
+        return NativeMethods.GetForegroundWindow();
     }
 
     /// <summary>
@@ -607,22 +585,28 @@ internal sealed class MirrorController : IDisposable
         // for the user. Nothing is forced shut: no WM_CLOSE, no ShowWindow on another process's
         // window.
         string route = "nothing was open";
-        nint fullScreen = _fullScreenBehindFlyout;
-        _fullScreenBehindFlyout = 0;
+        nint previous = _foregroundBeforeFlyout;
+        _foregroundBeforeFlyout = 0;
 
         if (IsOpenFlyoutVisible()
-            && fullScreen != 0
-            && NativeMethods.IsWindow(fullScreen)
-            && NativeMethods.IsWindowVisible(fullScreen)
-            && NativeMethods.SetForegroundWindow(fullScreen))
+            && previous != 0
+            && previous != _openFlyout
+            && NativeMethods.IsWindow(previous)
+            && NativeMethods.IsWindowVisible(previous)
+            && NativeMethods.SetForegroundWindow(previous))
         {
-            // The flyout was opened over a full-screen application on the primary. Giving that
-            // application its foreground back closes the flyout, which dismisses itself when it
-            // loses activation, and lets the shell hide the primary taskbar again. Escape is not
-            // sent on this route: the application would receive it, and to a full-screen video
-            // player Escape means leave full screen. Allowed because traymirror has just received
-            // the user's click, which is one of the documented conditions for SetForegroundWindow.
-            route = "foreground given back to the full-screen application";
+            // The foreground goes back to the window that had it before the flyout opened. The
+            // flyout dismisses itself on losing activation, and the user is back where they were.
+            // Measured on the test machine with a full-screen video on the primary: the shell
+            // hides the primary taskbar again only once something other than the shell has the
+            // foreground, and both other routes leave the shell holding it, so the taskbar stayed
+            // up over the video. Escape is not sent on this route: the window receiving the
+            // foreground could get it, and to a full-screen video player Escape means leave full
+            // screen. Allowed because traymirror has just received the user's click, one of the
+            // documented conditions for SetForegroundWindow.
+            route = string.Create(
+                CultureInfo.InvariantCulture,
+                $"foreground given back to the {NativeMethods.GetWindowClassName(previous)} that had it before");
         }
         else if (IsOpenFlyoutVisible())
         {
@@ -748,7 +732,7 @@ internal sealed class MirrorController : IDisposable
         }
 
         _flyoutOpenOnPress = false;
-        _fullScreenBehindFlyout = _fullScreenOnPress;
+        _foregroundBeforeFlyout = _foregroundOnPress;
 
         // Synthesised input goes to whatever is under the point. With a full-screen application
         // covering the primary taskbar, that is the application, not the tray icon: a routed right
