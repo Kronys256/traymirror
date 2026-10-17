@@ -296,6 +296,25 @@ internal sealed class MirrorWindow : Window
                 return 0;
 
             case NativeMethods.WmDpiChanged:
+                // The documented handling: move to the rectangle Windows suggests in lParam, so the
+                // window is the right size for the new DPI straight away, then let the rebuild
+                // recompute the exact placement and the crop. Visibility is left as it was.
+                if (lParam != 0)
+                {
+                    NativeRect suggested = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeRect>(lParam);
+                    _ = NativeMethods.SetWindowPos(
+                        hwnd,
+                        NativeMethods.HwndTopmost,
+                        suggested.Left,
+                        suggested.Top,
+                        suggested.Right - suggested.Left,
+                        suggested.Bottom - suggested.Top,
+                        NativeMethods.SwpNoActivate | NativeMethods.SwpNoOwnerZOrder);
+
+                    Bounds = NativeMethods.GetWindowBounds(hwnd);
+                    ClientBounds = ReadClientBounds();
+                }
+
                 MonitorDpiChanged?.Invoke(this, EventArgs.Empty);
                 handled = true;
                 return 0;
