@@ -588,12 +588,30 @@ internal sealed class MirrorController : IDisposable
         nint previous = _foregroundBeforeFlyout;
         _foregroundBeforeFlyout = 0;
 
-        if (IsOpenFlyoutVisible()
-            && previous != 0
-            && previous != _openFlyout
-            && NativeMethods.IsWindow(previous)
-            && NativeMethods.IsWindowVisible(previous)
-            && NativeMethods.SetForegroundWindow(previous))
+        // Recorded whichever route is taken, so the log says why the preferred one was not.
+        // Measured on build 26200: with the quick-settings panel open, SetForegroundWindow is
+        // refused even right after the user's click, presumably because the panel's process locks
+        // the foreground while it is open (LockSetForegroundWindow).
+        string previousState = previous == 0
+            ? "no window was remembered"
+            : !NativeMethods.IsWindow(previous) || !NativeMethods.IsWindowVisible(previous)
+                ? "the remembered window is gone"
+                : string.Create(CultureInfo.InvariantCulture, $"the remembered window is a {NativeMethods.GetWindowClassName(previous)}");
+
+        bool flyoutOpen = IsOpenFlyoutVisible();
+        bool handedBack = flyoutOpen
+                          && previous != 0
+                          && previous != _openFlyout
+                          && NativeMethods.IsWindow(previous)
+                          && NativeMethods.IsWindowVisible(previous)
+                          && NativeMethods.SetForegroundWindow(previous);
+
+        if (flyoutOpen && !handedBack && previous != 0)
+        {
+            previousState += ", and SetForegroundWindow refused it";
+        }
+
+        if (handedBack)
         {
             // The foreground goes back to the window that had it before the flyout opened. The
             // flyout dismisses itself on losing activation, and the user is back where they were.
@@ -627,7 +645,7 @@ internal sealed class MirrorController : IDisposable
             }
         }
 
-        _log.Write("input", $"A second click on an open flyout was treated as a dismissal rather than routed: {route}.");
+        _log.Write("input", $"A second click on an open flyout was treated as a dismissal rather than routed: {route} ({previousState}).");
 
         _openFlyout = 0;
         _flyoutOpenOnPress = false;
