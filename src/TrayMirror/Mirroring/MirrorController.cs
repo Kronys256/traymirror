@@ -92,6 +92,10 @@ internal sealed class MirrorController : IDisposable
     private int _stripRetries;
     private Task _volumeChanges = Task.CompletedTask;
 
+#if DEBUG
+    private TaskCompletionSource? _rebuildCompleted;
+#endif
+
     /// <summary>
     /// Initialises a new instance of the <see cref="MirrorController"/> class.
     /// </summary>
@@ -164,6 +168,39 @@ internal sealed class MirrorController : IDisposable
         _coalescer.Request(reason, DateTimeOffset.UtcNow);
         ScheduleTick();
     }
+
+#if DEBUG
+    /// <summary>
+    /// Runs forced rebuilds back to back, for the endurance check of <c>--stress-rebuild</c>.
+    /// Debug builds only.
+    /// </summary>
+    /// <param name="count">How many rebuilds to run.</param>
+    /// <returns>A task that completes after the last one.</returns>
+    /// <remarks>
+    /// Alternates the two heaviest paths, a session change and a taskbar recreation, so every
+    /// rebuild releases and re-registers every thumbnail, probes the tray again and, every other
+    /// time, re-subscribes to its structure changes. Each one waits for the previous to finish.
+    /// </remarks>
+    internal async Task StressRebuildsAsync(int count)
+    {
+        for (int i = 0; i < count && !_disposed; i++)
+        {
+            _rebuildCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            RequestRebuild(i % 2 == 0 ? RebuildReasons.SessionChange : RebuildReasons.TaskbarCreated);
+            await _rebuildCompleted.Task.ConfigureAwait(true);
+        }
+
+        _rebuildCompleted = null;
+        _log.Write("stress", string.Create(CultureInfo.InvariantCulture, $"Stress run finished: {count} forced rebuilds."));
+
+        // A full collection, then a pause before reporting, so a handle count taken after this
+        // line separates handles that are only waiting for a finaliser from handles that leak.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        _log.Write("stress", "Full garbage collection done.");
+    }
+#endif
 
     /// <summary>Sets the one-shot timer for when the pending rebuild is due, if one is pending.</summary>
     private void ScheduleTick()
@@ -334,6 +371,9 @@ internal sealed class MirrorController : IDisposable
         finally
         {
             _rebuildInFlight = false;
+#if DEBUG
+            _rebuildCompleted?.TrySetResult();
+#endif
 
             // Requests that arrived while this rebuild ran were held back by OnTick.
             ScheduleTick();

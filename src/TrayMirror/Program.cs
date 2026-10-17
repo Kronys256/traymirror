@@ -104,6 +104,31 @@ internal static class Program
 
         host.Start();
 
+#if DEBUG
+        // Debug builds only: --stress-rebuild N runs N forced rebuilds after a ten-second pause,
+        // so a resource snapshot can be taken before and after. The Release tray menu and command
+        // line are unchanged.
+        int stressIndex = Array.FindIndex(args, a => string.Equals(a, "--stress-rebuild", StringComparison.OrdinalIgnoreCase));
+        if (stressIndex >= 0
+            && stressIndex + 1 < args.Length
+            && int.TryParse(args[stressIndex + 1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int stressCount)
+            && stressCount > 0)
+        {
+            var stressDelay = new DispatcherTimer(DispatcherPriority.Background, application.Dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(10),
+            };
+
+            stressDelay.Tick += (_, _) =>
+            {
+                stressDelay.Stop();
+                _ = host.StressRebuildsAsync(stressCount);
+            };
+
+            stressDelay.Start();
+        }
+#endif
+
         int exitCode = application.Run();
         _ = activationWait.Unregister(null);
         File.AppendAllText(Path.Combine(Path.GetTempPath(), "traymirror_crash.txt"), $"Run returned: code {exitCode}" + Environment.NewLine);
@@ -261,6 +286,16 @@ internal sealed class ApplicationHost : IDisposable
         _controller.Dispose();
         _messageWindow.Dispose();
     }
+
+#if DEBUG
+    /// <summary>Runs the debug-only endurance rebuilds.</summary>
+    /// <param name="count">How many rebuilds to run.</param>
+    /// <returns>A task that completes after the last one.</returns>
+    internal Task StressRebuildsAsync(int count)
+    {
+        return _controller.StressRebuildsAsync(count);
+    }
+#endif
 
     /// <summary>
     /// Handles a second launch of traymirror: the running instance logs it and rebuilds its
