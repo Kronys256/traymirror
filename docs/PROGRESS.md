@@ -5,13 +5,13 @@ Working log for the fork, so a new session can resume without rediscovering anyt
 ## Current phase
 
 Phase 0 approved 2026-10-17. Phase 1 approved 2026-10-17, including the partial rewrite of
-`MenuRelocator`. Phases 2 and 3 approved 2026-10-17. Phase 4 (relocation) implemented on branch
-`phase/4-relocation`,
-waiting for "OK phase 4". Nothing pushed. Results in `docs/TEST-MATRIX.md` (after phase 4, and the
+`MenuRelocator`. Phases 2 and 3 approved 2026-10-17. Phase 4 (relocation) approved 2026-10-17 on
+branch `phase/4-relocation`. Phase 5 (multi-monitor, DPI and lifecycle) in progress on
+`phase/5-lifecycle`. Nothing pushed. Results in `docs/TEST-MATRIX.md` (after phase 4, and the
 full-screen section). The owner allowed Claude to stop and restart traymirror itself and to run
 `tools/matrix.ps1` without asking each time.
 
-Open after phase 4, decisions for the owner:
+Decided after phase 4 (see the decisions table):
 - Explorer's XAML popups (volume context menu, input language tooltip) cannot be relocated: the
   shell re-anchors them within milliseconds. Documented limit unless the owner wants a different
   approach.
@@ -55,6 +55,8 @@ Answers to the audit questions (2026-10-17): usually two monitors, iiyama primar
 | 2026-10-17 | Base is `wrld/main` (`e354a9f`), which equals upstream PR #6 | Builds clean, 98 tests pass, invariants respected; defects are local. Fork owner agreed to reuse it as long as it is fixed. |
 | 2026-10-17 | Target .NET 10 (restore upstream `global.json` 10.0.302 `latestFeature`) | Spec decision; .NET 9 support ends 2026-11-10 |
 | 2026-10-17 | Relocation becomes generic, not per application | The earlier attempt needed per-application code; see AUDIT.md, relocation section |
+| 2026-10-17 | Phase 4 approved; Explorer's re-anchored XAML popups stay a documented limit | Explorer moves them back within 2 to 8 ms; nothing short of injection changes that |
+| 2026-10-17 | The primary taskbar over a full-screen application after quick settings stays a documented limit; no `AttachThreadInput` | The owner chose not to risk blocking the UI thread for it |
 
 ## Open problems
 

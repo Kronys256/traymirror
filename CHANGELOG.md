@@ -122,9 +122,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits
 
-- The quick-settings panel stays on the primary monitor. Windows shows it first as a full-height
-  `ControlCenterWindow` and moving it during its opening animation dismisses it, so windows taller
-  than three quarters of the primary monitor are left alone.
+- Explorer's own XAML popups cannot be moved: the volume icon's context menu and the input
+  language tooltip stay on the primary monitor. Measured on build 26200, Explorer puts them back at
+  their anchor on the real taskbar 2 to 8 ms after every move. traymirror corrects one return and
+  then leaves them alone, so they do not flicker between monitors.
+- With a full-screen application on the primary monitor, opening quick settings from a mirror
+  brings the primary taskbar up over the application, and it stays there after the panel closes
+  until you click back into the application or any other window. Windows refuses to let traymirror
+  hand the foreground back while the panel is open.
+- With a full-screen application covering the primary taskbar, right and middle clicks on a mirror
+  are not passed on, because they would land on the application instead of the tray icon. Left
+  clicks and the wheel still work.
+- Windows' own volume tooltip does not appear when the wheel is turned over a mirror, because the
+  volume is changed directly rather than through the real icon.
 - The mirrored strip does not take the taskbar's tint while transparency effects are on. A DWM
   thumbnail carries the source window's own surface, and the tint comes from an acrylic backdrop
   drawn behind the taskbar during composition. Turning transparency effects off makes both bars a
