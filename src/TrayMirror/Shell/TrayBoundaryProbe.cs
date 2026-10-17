@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using TrayMirror.Core.Diagnostics;
 using TrayMirror.Core.Geometry;
+using TrayMirror.Core.Input;
 using TrayMirror.Interop;
 
 namespace TrayMirror.Shell;
@@ -94,7 +95,13 @@ internal static partial class TrayBoundaryProbe
             return null;
         }
 
-        var boundaries = new TrayBoundaries(notificationArea, clock, method);
+        // The buttons come from the same snapshot, so relocation knows each icon's rectangle without
+        // a UI Automation call on the click path. The layout keeps only those inside the strip.
+        TrayIcon[] buttons = [.. elements
+            .Where(e => string.Equals(e.ControlType, "ControlType.Button", StringComparison.Ordinal))
+            .Select(e => new TrayIcon(e.Bounds, e.ClassName))];
+
+        var boundaries = new TrayBoundaries(notificationArea, clock, method, buttons);
         if (log.IsEnabled)
         {
             log.Write("uia", string.Create(
@@ -371,4 +378,11 @@ internal static partial class TrayBoundaryProbe
 /// Which resolution strategy produced the notification-area boundary. Recorded so a bug report
 /// distinguishes a wrong reading from a missing one.
 /// </param>
-internal sealed record TrayBoundaries(int NotificationAreaLeft, int ClockLeft, string Method);
+/// <param name="Buttons">
+/// Every button element on the primary taskbar, read in the same snapshot as the boundaries.
+/// </param>
+internal sealed record TrayBoundaries(
+    int NotificationAreaLeft,
+    int ClockLeft,
+    string Method,
+    IReadOnlyList<TrayIcon> Buttons);

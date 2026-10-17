@@ -81,6 +81,40 @@ public static class HitTestTranslator
             Math.Clamp(y, mirrorBounds.Top, mirrorBounds.Bottom - 1));
     }
 
+    /// <summary>
+    /// Translates a rectangle on the primary taskbar, typically one tray icon, into the matching
+    /// rectangle on a mirror.
+    /// </summary>
+    /// <param name="strip">The source strip the mirror is showing.</param>
+    /// <param name="mirrorBounds">The mirror window rectangle in screen coordinates.</param>
+    /// <param name="primary">The rectangle on the primary screen.</param>
+    /// <returns>The corresponding rectangle, kept inside the mirror.</returns>
+    /// <remarks>
+    /// Relocation anchors a popup to the mirrored icon, so it needs the icon's edges on the mirror
+    /// and not just one point. Each edge goes through the same scaling as a click does, which keeps
+    /// the two in agreement when the monitors scale differently.
+    /// </remarks>
+    public static PixelRect ToMirrorRect(TrayStrip strip, PixelRect mirrorBounds, PixelRect primary)
+    {
+        if (mirrorBounds.IsEmpty)
+        {
+            throw new ArgumentException(
+                "The mirror rectangle is empty, so nothing can be mapped into it.",
+                nameof(mirrorBounds));
+        }
+
+        int left = mirrorBounds.Left + Rescale(primary.Left - strip.ScreenBounds.Left, strip.Width, mirrorBounds.Width);
+        int right = mirrorBounds.Left + Rescale(primary.Right - strip.ScreenBounds.Left, strip.Width, mirrorBounds.Width);
+        int top = mirrorBounds.Top + Rescale(primary.Top - strip.ScreenBounds.Top, strip.Height, mirrorBounds.Height);
+        int bottom = mirrorBounds.Top + Rescale(primary.Bottom - strip.ScreenBounds.Top, strip.Height, mirrorBounds.Height);
+
+        return new PixelRect(
+            Math.Clamp(left, mirrorBounds.Left, mirrorBounds.Right),
+            Math.Clamp(top, mirrorBounds.Top, mirrorBounds.Bottom),
+            Math.Clamp(right, mirrorBounds.Left, mirrorBounds.Right),
+            Math.Clamp(bottom, mirrorBounds.Top, mirrorBounds.Bottom));
+    }
+
     private static int Rescale(int value, int fromExtent, int toExtent)
     {
         if (fromExtent <= 0 || fromExtent == toExtent)
