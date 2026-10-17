@@ -522,3 +522,50 @@ registrations, which is what `MenuRelocator` uses, are not injection and are all
 order must be obtained from UIA or the documented `Shell_TrayWnd` child window hierarchy, not
 from `ReadProcessMemory` over explorer's private heaps. Undocumented offsets change without notice
 across cumulative updates.
+
+---
+
+## Fork notes
+
+This section belongs to the fork `MrGautier256/traymirror`. Everything above it is kept as
+gitWRLD999 wrote it. Where the corrections below disagree with the text above, the corrections
+win.
+
+### Origin
+
+- `b7c219c`: the Lattice Labs scaffold (`upstream/main`).
+- `d73964f`: the three projects, written by the fork owner (Kronys) in an earlier fork that was
+  later deleted. That attempt was abandoned because tray popups from most third-party apps still
+  opened on the primary monitor, and each app needed special code.
+- `a7f64ad` to `e354a9f`: gitWRLD999's v0.1.0 fixes (upstream PR #6).
+- Integrated on `integrate/base` with a `--no-ff` merge, plus upstream's Dependabot PRs #1 to #5.
+
+### Corrections to the text above
+
+- `dotnet test` runs **98** tests, not 86 (measured 2026-10-17).
+- `MenuRelocator` registers **three** out-of-process hooks: `EVENT_SYSTEM_MENUPOPUPSTART`,
+  `EVENT_OBJECT_SHOW` and, since `fb083f4`, `EVENT_OBJECT_UNCLOAKED` for the overflow flyout.
+- Build 26200 is Windows 11 **25H2**, not 24H2.
+- Phase 3 (the overflow flyout) is partly implemented since `fb083f4`; it is not "not done".
+- The target is `net10.0-windows10.0.22621.0` again (`a7f64ad` had moved it to net9.0), and
+  NuGet lock files are committed. Both shipped projects set `EnableSingleFileAnalyzer`, which is
+  what lets the release's single-file publish pass the locked restore.
+
+### Test machine
+
+- Windows 11 25H2, build 26200.
+- Usually two 1920x1080 monitors at 100%: an iiyama GB2470HSU, which is the primary `\\.\DISPLAY2`
+  at (0,0), and an AOC 24G2W1G5 as the secondary `\\.\DISPLAY1` at (1920,0). Sometimes a second
+  iiyama is attached as a third monitor.
+- The taskbar is shown on all displays, left aligned, at the bottom, without auto hide, with
+  transparency effects on and the dark theme. An input language indicator is in the tray.
+- Relocation scope, decided by the owner: small menus and popups that open above the tray, never
+  an application's main window.
+
+### Working files
+
+- `docs/PLAN.md` is the approved plan for phases 2 to 8.
+- `docs/PROGRESS.md` is the running log: the current phase, decisions and open problems.
+  Update it at the end of every phase.
+- `docs/AUDIT.md` is the phase 0 audit of the integrated code.
+- `tools/verify.ps1` runs the full local gate. Run it before every commit.
