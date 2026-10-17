@@ -85,6 +85,11 @@ internal static class NativeMethods
     internal const int WmSettingChange = 0x001A;
     internal const int MaNoActivate = 3;
 
+    // Keyboard input, for closing a relocated flyout with Escape.
+    internal const int InputKeyboard = 1;
+    internal const int KeyEventFKeyUp = 0x0002;
+    internal const ushort VkEscape = 0x1B;
+
     // Mouse input, for click routing.
     internal const int InputMouse = 0;
     internal const int MouseEventFAbsolute = 0x8000;
@@ -279,6 +284,9 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetForegroundWindow(nint window);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint GetForegroundWindow();
+
     [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool PostMessage(nint window, int message, nint wParam, nint lParam);
@@ -306,22 +314,43 @@ internal static class NativeMethods
         int threadId,
         int timestamp);
 
-    /// <summary>The Win32 <c>INPUT</c> structure, restricted to its mouse variant.</summary>
+    /// <summary>The Win32 <c>INPUT</c> structure, with its mouse and keyboard variants.</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct Input
     {
         public int Type;
+        public InputUnion Data;
+    }
+
+    /// <summary>The union inside <c>INPUT</c>.</summary>
+    /// <remarks>
+    /// No padding fields. <c>MOUSEINPUT</c> is the union's largest member, so it alone sizes the
+    /// union, and filler would inflate the <c>cbSize</c> passed to <c>SendInput</c>. That failure is
+    /// silent: <c>SendInput</c> simply returns zero events accepted, which reads exactly like being
+    /// blocked by a higher-integrity target rather than like a marshalling mistake.
+    /// </remarks>
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct InputUnion
+    {
+        [FieldOffset(0)]
         public MouseInput Mouse;
+
+        [FieldOffset(0)]
+        public KeyboardInput Keyboard;
+    }
+
+    /// <summary>The Win32 <c>KEYBDINPUT</c> structure.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct KeyboardInput
+    {
+        public ushort Vk;
+        public ushort Scan;
+        public int DwFlags;
+        public int Time;
+        public nint ExtraInfo;
     }
 
     /// <summary>The Win32 <c>MOUSEINPUT</c> structure.</summary>
-    /// <remarks>
-    /// No padding. <c>INPUT</c> is a union whose largest member is <c>MOUSEINPUT</c> itself, so
-    /// this struct already sizes the union and adding filler fields would inflate the
-    /// <c>cbSize</c> passed to <c>SendInput</c>. That failure is silent: <c>SendInput</c> simply
-    /// returns zero events accepted, which reads exactly like being blocked by a higher-integrity
-    /// target rather than like a marshalling mistake.
-    /// </remarks>
     [StructLayout(LayoutKind.Sequential)]
     internal struct MouseInput
     {

@@ -114,6 +114,56 @@ internal sealed class InputRouter(IDiagnosticsSink log)
         _ = NativeMethods.SetCursorPos(origin.X, origin.Y);
     }
 
+    /// <summary>Presses and releases Escape, which goes to the foreground window.</summary>
+    /// <returns><see langword="true"/> when both events were accepted.</returns>
+    /// <remarks>
+    /// Used to close a relocated flyout on a second click on its icon. The caller checks first that
+    /// the foreground window belongs to that flyout's process, because Escape closes whatever has
+    /// the foreground. The cursor does not move.
+    /// </remarks>
+    internal bool SendEscape()
+    {
+        NativeMethods.Input[] batch =
+        [
+            Key(NativeMethods.VkEscape, 0),
+            Key(NativeMethods.VkEscape, NativeMethods.KeyEventFKeyUp),
+        ];
+
+        uint sent = NativeMethods.SendInput(
+            (uint)batch.Length,
+            batch,
+            System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.Input>());
+
+        if (sent != batch.Length)
+        {
+            _log.Write("input", string.Create(
+                CultureInfo.InvariantCulture,
+                $"SendInput accepted {sent} of {batch.Length} events for Escape, Win32 error {System.Runtime.InteropServices.Marshal.GetLastWin32Error()}."));
+            return false;
+        }
+
+        return true;
+    }
+
+    private static NativeMethods.Input Key(ushort virtualKey, int flags)
+    {
+        return new NativeMethods.Input
+        {
+            Type = NativeMethods.InputKeyboard,
+            Data = new NativeMethods.InputUnion
+            {
+                Keyboard = new NativeMethods.KeyboardInput
+                {
+                    Vk = virtualKey,
+                    Scan = 0,
+                    DwFlags = flags,
+                    Time = 0,
+                    ExtraInfo = 0,
+                },
+            },
+        };
+    }
+
     private static NativeMethods.Input Mouse(int flags, int screenX, int screenY, int data)
     {
         (int nx, int ny) = ToAbsolute(screenX, screenY);
@@ -121,14 +171,17 @@ internal sealed class InputRouter(IDiagnosticsSink log)
         return new NativeMethods.Input
         {
             Type = NativeMethods.InputMouse,
-            Mouse = new NativeMethods.MouseInput
+            Data = new NativeMethods.InputUnion
             {
-                Dx = nx,
-                Dy = ny,
-                MouseData = data,
-                DwFlags = flags,
-                Time = 0,
-                ExtraInfo = 0,
+                Mouse = new NativeMethods.MouseInput
+                {
+                    Dx = nx,
+                    Dy = ny,
+                    MouseData = data,
+                    DwFlags = flags,
+                    Time = 0,
+                    ExtraInfo = 0,
+                },
             },
         };
     }

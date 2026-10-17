@@ -554,16 +554,34 @@ internal sealed class MirrorController : IDisposable
 
     private void DismissOpenFlyout()
     {
-        // Handing the foreground back to the shell is exactly what clicking the real tray icon
-        // does, and it is the signal the flyout is already listening for. Nothing is forced shut:
-        // no WM_CLOSE, no ShowWindow on another process's window, so an application that keeps its
-        // panel open on deactivation keeps it open here too.
-        if (IsOpenFlyoutVisible() && _primaryTaskbar != 0)
+        // Two ways to close it, and the choice is measured. Handing the foreground back to the
+        // shell is what clicking the real tray icon does, but Windows only lets the foreground
+        // owner give it away, and traymirror never is one: its mirrors refuse activation. Measured
+        // on build 26200, the quick-settings panel stayed open on that route and needed a third
+        // click. When the flyout's own process has the foreground, Escape closes it, as it does
+        // for the user. Nothing is forced shut: no WM_CLOSE, no ShowWindow on another process's
+        // window.
+        string route = "nothing was open";
+        if (IsOpenFlyoutVisible())
         {
-            _ = NativeMethods.SetForegroundWindow(_primaryTaskbar);
+            nint foreground = NativeMethods.GetForegroundWindow();
+            _ = NativeMethods.GetWindowThreadProcessId(foreground, out int foregroundProcess);
+            _ = NativeMethods.GetWindowThreadProcessId(_openFlyout, out int flyoutProcess);
+
+            if (foreground != 0 && foregroundProcess == flyoutProcess)
+            {
+                route = _router.SendEscape() ? "closed with Escape" : "Escape was refused";
+            }
+            else if (_primaryTaskbar != 0)
+            {
+                _ = NativeMethods.SetForegroundWindow(_primaryTaskbar);
+                route = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"foreground handed back to the shell (the foreground was a {NativeMethods.GetWindowClassName(foreground)}, pid {foregroundProcess})");
+            }
         }
 
-        _log.Write("input", "A second click on an open flyout was treated as a dismissal rather than routed.");
+        _log.Write("input", $"A second click on an open flyout was treated as a dismissal rather than routed: {route}.");
 
         _openFlyout = 0;
         _flyoutOpenOnPress = false;
