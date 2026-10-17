@@ -116,6 +116,19 @@ public class RebuildCoalescerTests
         Assert.Null(coalescer.DueAt);
     }
 
+    [Theory]
+    [InlineData(RebuildReasons.TaskbarCreated, true)]
+    [InlineData(RebuildReasons.SessionChange, true)]
+    [InlineData(RebuildReasons.PowerResume, true)]
+    [InlineData(RebuildReasons.DisplayChange | RebuildReasons.PowerResume, true)]
+    [InlineData(RebuildReasons.DisplayChange, false)]
+    [InlineData(RebuildReasons.TrayBoundaries | RebuildReasons.Configuration | RebuildReasons.DpiChange, false)]
+    [InlineData(RebuildReasons.None, false)]
+    public void InvalidateThumbnails_IsTrueOnlyWhenHandlesMayBeDead(RebuildReasons reasons, bool expected)
+    {
+        Assert.Equal(expected, reasons.InvalidateThumbnails());
+    }
+
     [Fact]
     public void Constructor_RejectsANegativeWindow()
     {

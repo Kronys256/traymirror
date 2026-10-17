@@ -30,6 +30,19 @@ namespace TrayMirror.Shell;
 /// resizing or switching to auto-hide looks like from outside Explorer.
 /// </description>
 /// </item>
+/// <item>
+/// <description>
+/// <c>WM_WTSSESSION_CHANGE</c>, registered for with <c>WTSRegisterSessionNotification</c>: an
+/// unlock, a console reconnect and a Remote Desktop connection each rebuild the mirrors, because
+/// the monitor set and the compositor may both have changed while the session was away.
+/// </description>
+/// </item>
+/// <item>
+/// <description>
+/// <c>WM_POWERBROADCAST</c> with <c>PBT_APMRESUMEAUTOMATIC</c>, which Windows sends on every
+/// resume from sleep or hibernation.
+/// </description>
+/// </item>
 /// </list>
 /// </remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -41,6 +54,9 @@ internal sealed class ShellWatcher : IDisposable
     private readonly IDiagnosticsSink _log;
     private readonly int _taskbarCreatedMessage;
     private readonly NativeMethods.WinEventProc _visibilityCallback;
+    private readonly nint _window;
+
+    private bool _sessionRegistered;
 
     private nint _visibilityHook;
     private nint _watchedTaskbar;
@@ -65,8 +81,10 @@ internal sealed class ShellWatcher : IDisposable
             _log.Write("shell", "TaskbarCreated could not be registered, so an Explorer restart will not be detected.");
         }
 
+        _window = window.Handle;
         window.AddHook(OnMessage);
         WatchTaskbarVisibility(TaskbarWindows.FindPrimary());
+        RegisterForSessionChanges();
     }
 
     /// <summary>Raised when something happened that invalidates the current mirrors.</summary>
@@ -76,7 +94,37 @@ internal sealed class ShellWatcher : IDisposable
     public void Dispose()
     {
         UnhookVisibility();
+
+        // Documented as required before the window is destroyed, once per successful register.
+        if (_sessionRegistered)
+        {
+            _ = NativeMethods.WTSUnRegisterSessionNotification(_window);
+            _sessionRegistered = false;
+        }
+
         GC.KeepAlive(_visibilityCallback);
+    }
+
+    /// <summary>Registers the message window for session change notifications, if not yet done.</summary>
+    /// <remarks>
+    /// Documented to fail with <c>RPC_S_INVALID_BINDING</c> when called before the Remote Desktop
+    /// services have started, which is exactly when traymirror starts with Windows. A failure is
+    /// not retried on a timer: the next shell message (a display or working-area change, or the
+    /// taskbar being created) tries again, which bounds the retries by real events.
+    /// </remarks>
+    private void RegisterForSessionChanges()
+    {
+        if (_sessionRegistered || _window == 0)
+        {
+            return;
+        }
+
+        _sessionRegistered = NativeMethods.WTSRegisterSessionNotification(_window, NativeMethods.NotifyForThisSession);
+        if (!_sessionRegistered)
+        {
+            int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            _log.Write("shell", $"Session change notifications could not be registered yet (Win32 error {error}); retrying on the next shell event.");
+        }
     }
 
     /// <summary>
@@ -182,8 +230,32 @@ internal sealed class ShellWatcher : IDisposable
             return 0;
         }
 
+        RegisterForSessionChanges();
+
         switch (message)
         {
+            case NativeMethods.WmWtsSessionChange:
+                // Unlock, console reconnect, Remote Desktop connect. Lock and disconnect need
+                // nothing: the desktop is not shown, and what matters is the state on return.
+                if (wParam is NativeMethods.WtsSessionUnlock or NativeMethods.WtsConsoleConnect or NativeMethods.WtsRemoteConnect)
+                {
+                    _log.Write("shell", $"Session change {wParam}: the mirrors are rebuilt.");
+                    Invalidated?.Invoke(this, RebuildReasons.SessionChange);
+                }
+
+                break;
+
+            case NativeMethods.WmPowerBroadcast:
+                if (wParam == NativeMethods.PbtApmResumeAutomatic)
+                {
+                    _log.Write("shell", "Resumed from sleep: the mirrors are rebuilt.");
+                    Invalidated?.Invoke(this, RebuildReasons.PowerResume);
+                    handled = true;
+                    return 1;
+                }
+
+                break;
+
             case NativeMethods.WmDisplayChange:
                 _log.Write("shell", "WM_DISPLAYCHANGE.");
                 Invalidated?.Invoke(this, RebuildReasons.DisplayChange);

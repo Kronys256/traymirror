@@ -151,10 +151,11 @@ internal sealed class MirrorController : IDisposable
     /// <param name="reason">What happened.</param>
     internal void RequestRebuild(RebuildReasons reason)
     {
-        if (reason.HasFlag(RebuildReasons.TaskbarCreated))
+        if (reason.InvalidateThumbnails())
         {
-            // The old Shell_TrayWnd is gone and every thumbnail of it with it. Released now rather
-            // than at the next Apply, which only comes if the new tray can be read; until then the
+            // The handles are dead, or may be: the old Shell_TrayWnd is gone, or the session
+            // reconnected or resumed and the compositor may have restarted. Released now rather
+            // than at the next Apply, which only comes if the tray can be read; until then the
             // mirrors would show nothing, so they are hidden too.
             ReleaseAllThumbnails();
             HideAllMirrors();

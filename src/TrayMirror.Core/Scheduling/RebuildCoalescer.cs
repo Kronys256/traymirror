@@ -23,6 +23,40 @@ public enum RebuildReasons
 
     /// <summary>The configuration file changed or was reloaded from the tray menu.</summary>
     Configuration = 16,
+
+    /// <summary>
+    /// The session was unlocked or reconnected, locally or over Remote Desktop
+    /// (<c>WM_WTSSESSION_CHANGE</c>).
+    /// </summary>
+    SessionChange = 32,
+
+    /// <summary>The system resumed from sleep or hibernation (<c>WM_POWERBROADCAST</c>).</summary>
+    PowerResume = 64,
+}
+
+/// <summary>Helpers over <see cref="RebuildReasons"/>.</summary>
+public static class RebuildReasonsExtensions
+{
+    /// <summary>
+    /// The reasons after which existing DWM thumbnail handles cannot be trusted and must all be
+    /// released before anything is registered again.
+    /// </summary>
+    /// <remarks>
+    /// A new taskbar window kills every thumbnail of the old one. A session reconnect, a Remote
+    /// Desktop connection in particular, and a resume can restart the desktop compositor, which
+    /// takes every thumbnail with it. Releasing a handle that is still alive costs one
+    /// re-registration; keeping a dead one leaves a mirror showing nothing.
+    /// </remarks>
+    public const RebuildReasons InvalidatesThumbnails =
+        RebuildReasons.TaskbarCreated | RebuildReasons.SessionChange | RebuildReasons.PowerResume;
+
+    /// <summary>Whether a set of reasons means every thumbnail handle must be released.</summary>
+    /// <param name="reasons">The reasons.</param>
+    /// <returns><see langword="true"/> when any of them invalidates thumbnails.</returns>
+    public static bool InvalidateThumbnails(this RebuildReasons reasons)
+    {
+        return (reasons & InvalidatesThumbnails) != RebuildReasons.None;
+    }
 }
 
 /// <summary>

@@ -87,6 +87,15 @@ internal static class NativeMethods
     internal const int WmMouseWheel = 0x020A;
     internal const int WmCommand = 0x0111;
     internal const int WmSettingChange = 0x001A;
+
+    // Session and power notifications.
+    internal const int WmWtsSessionChange = 0x02B1;
+    internal const int WtsConsoleConnect = 0x1;
+    internal const int WtsRemoteConnect = 0x3;
+    internal const int WtsSessionUnlock = 0x8;
+    internal const int NotifyForThisSession = 0;
+    internal const int WmPowerBroadcast = 0x0218;
+    internal const int PbtApmResumeAutomatic = 0x12;
     internal const int MaNoActivate = 3;
 
     // Keyboard input, for closing a relocated flyout with Escape.
@@ -290,6 +299,14 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", ExactSpelling = true)]
     internal static extern nint GetForegroundWindow();
+
+    [DllImport("wtsapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSRegisterSessionNotification(nint window, int flags);
+
+    [DllImport("wtsapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSUnRegisterSessionNotification(nint window);
 
     [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
