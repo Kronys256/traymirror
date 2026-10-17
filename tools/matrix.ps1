@@ -245,15 +245,20 @@ $matrix = @(
 )
 if ($Rows) { $matrix = $matrix | Where-Object { $Rows -contains $_.N } }
 
-function Read-LogFrom([long]$from) {
-    if (-not (Test-Path $logPath)) { return @() }
-    $fs = [IO.File]::Open($logPath, 'Open', 'Read', 'ReadWrite')
-    try {
-        [void]$fs.Seek($from, 'Begin')
-        $reader = [IO.StreamReader]::new($fs)
-        return @($reader.ReadToEnd() -split "`r?`n" | Where-Object { $_ -match '\[(menu|input|uia)\]' })
+function Read-LogFrom([datetime]$from) {
+    # By timestamp, not by byte offset: the log rolls over to traymirror.log.1 at 4 MiB, and an
+    # offset taken before the roll points past the end of the new file. Both files are read.
+    $lines = foreach ($path in @("$logPath.1", $logPath)) {
+        if (-not (Test-Path $path)) { continue }
+        $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try { [IO.StreamReader]::new($fs).ReadToEnd() -split "`r?`n" }
+        finally { $fs.Dispose() }
     }
-    finally { $fs.Dispose() }
+
+    return @($lines | Where-Object {
+        $_ -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \[(menu|input|uia)\]' -and
+        [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture) -ge $from
+    })
 }
 
 function Save-Screen([string]$path) {
@@ -280,7 +285,7 @@ foreach ($row in $matrix) {
 
     $onMirror = -not $row.Primary
     $x, $y = Get-Point $icon $onMirror
-    $logStart = if (Test-Path $logPath) { (Get-Item $logPath).Length } else { 0 }
+    $logStart = (Get-Date).AddMilliseconds(-1)
     $before = @{}
     foreach ($w in [TmHarness]::Snapshot()) { $before[$w.Handle] = $w }
 
