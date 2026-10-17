@@ -80,6 +80,9 @@ internal sealed class MirrorController : IDisposable
     private nint _primaryTaskbar;
     private PixelRect _primaryMonitorBounds;
     private PixelRect _primaryWorkArea;
+    private string _primaryDevice = string.Empty;
+    private nint _fullScreenOnPress;
+    private nint _fullScreenBehindFlyout;
     private bool _rebuildInFlight;
     private bool _disposed;
     private nint _openFlyout;
@@ -258,6 +261,7 @@ internal sealed class MirrorController : IDisposable
             MonitorInfo? primary = monitors.FirstOrDefault(m => m.IsPrimary);
             _primaryMonitorBounds = primary?.Bounds ?? PixelRect.Empty;
             _primaryWorkArea = primary?.WorkArea ?? PixelRect.Empty;
+            _primaryDevice = primary?.DeviceName ?? string.Empty;
 
             // Phase 2, background thread: UI Automation only. Nothing here touches a window handle
             // owned by this process.
@@ -532,6 +536,47 @@ internal sealed class MirrorController : IDisposable
         // "was this flyout open" would already have changed to no, and the click would be routed
         // as an open.
         _flyoutOpenOnPress = IsOpenFlyoutVisible();
+        _fullScreenOnPress = FullScreenForegroundOnPrimary();
+    }
+
+    /// <summary>
+    /// Finds the full-screen window on the primary monitor when it has the foreground.
+    /// </summary>
+    /// <returns>The window, or zero.</returns>
+    /// <remarks>
+    /// The shell hides the primary taskbar only while a full-screen application has the
+    /// foreground. Measured on the test machine: opening quick settings from a mirror took the
+    /// foreground from a full-screen video on the primary, the primary taskbar came up over the
+    /// video, and it stayed there after the panel closed, because the foreground went back to the
+    /// shell rather than to the video.
+    /// </remarks>
+    private nint FullScreenForegroundOnPrimary()
+    {
+        if (_primaryDevice.Length == 0 || !_fullScreen.IsFullScreen(_primaryDevice))
+        {
+            return 0;
+        }
+
+        nint foreground = NativeMethods.GetForegroundWindow();
+        PixelRect bounds = NativeMethods.GetWindowBounds(foreground);
+        PixelRect primary = _primaryMonitorBounds;
+
+        bool coversPrimary = !bounds.IsEmpty
+                             && bounds.Left <= primary.Left
+                             && bounds.Top <= primary.Top
+                             && bounds.Right >= primary.Right
+                             && bounds.Bottom >= primary.Bottom;
+
+        return coversPrimary ? foreground : 0;
+    }
+
+    /// <summary>
+    /// Whether a click synthesised on the primary taskbar would land on a full-screen application
+    /// instead, because the application covers the taskbar.
+    /// </summary>
+    private bool IsPrimaryTaskbarCovered()
+    {
+        return _primaryDevice.Length > 0 && _fullScreen.IsFullScreen(_primaryDevice);
     }
 
     private bool IsOpenFlyoutVisible()
@@ -562,7 +607,24 @@ internal sealed class MirrorController : IDisposable
         // for the user. Nothing is forced shut: no WM_CLOSE, no ShowWindow on another process's
         // window.
         string route = "nothing was open";
-        if (IsOpenFlyoutVisible())
+        nint fullScreen = _fullScreenBehindFlyout;
+        _fullScreenBehindFlyout = 0;
+
+        if (IsOpenFlyoutVisible()
+            && fullScreen != 0
+            && NativeMethods.IsWindow(fullScreen)
+            && NativeMethods.IsWindowVisible(fullScreen)
+            && NativeMethods.SetForegroundWindow(fullScreen))
+        {
+            // The flyout was opened over a full-screen application on the primary. Giving that
+            // application its foreground back closes the flyout, which dismisses itself when it
+            // loses activation, and lets the shell hide the primary taskbar again. Escape is not
+            // sent on this route: the application would receive it, and to a full-screen video
+            // player Escape means leave full screen. Allowed because traymirror has just received
+            // the user's click, which is one of the documented conditions for SetForegroundWindow.
+            route = "foreground given back to the full-screen application";
+        }
+        else if (IsOpenFlyoutVisible())
         {
             nint foreground = NativeMethods.GetForegroundWindow();
             _ = NativeMethods.GetWindowThreadProcessId(foreground, out int foregroundProcess);
@@ -686,6 +748,17 @@ internal sealed class MirrorController : IDisposable
         }
 
         _flyoutOpenOnPress = false;
+        _fullScreenBehindFlyout = _fullScreenOnPress;
+
+        // Synthesised input goes to whatever is under the point. With a full-screen application
+        // covering the primary taskbar, that is the application, not the tray icon: a routed right
+        // click would open the application's own context menu, or worse act on it. Invoke still
+        // reaches the icon, because it does not go through the screen at all.
+        if (e.Kind is MirrorInputKind.RightClick or MirrorInputKind.MiddleClick && IsPrimaryTaskbarCovered())
+        {
+            _log.Write("input", $"A {e.Kind} was not routed: a full-screen application covers the primary taskbar, so a synthesised click would land on the application.");
+            return;
+        }
 
         // Armed for every button, not just the right one. A left-click on a modern tray icon opens
         // a flyout just as a right-click does, and leaving those on the primary is the difference
@@ -745,6 +818,13 @@ internal sealed class MirrorController : IDisposable
             // fallback keeps the mirror usable rather than silently doing nothing.
             _ = _dispatcher.InvokeAsync(() =>
             {
+                if (IsPrimaryTaskbarCovered())
+                {
+                    _log.Write("input", "The click could not be invoked and was not synthesised either: a full-screen application covers the primary taskbar.");
+                    _relocator.Disarm();
+                    return;
+                }
+
                 (int X, int Y)? origin = _router.Send(e.Kind, x, y, e.WheelDelta);
                 if (origin is { } previous)
                 {
