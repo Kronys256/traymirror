@@ -27,6 +27,11 @@ internal static class Program
 {
     private const string InstanceName = @"Local\traymirror-single-instance";
 
+    /// <summary>
+    /// Set by a second launch to tell the running instance about it, instead of exiting silently.
+    /// </summary>
+    private const string ActivationEventName = @"Local\traymirror-activate";
+
     /// <summary>Runs traymirror.</summary>
     /// <param name="args">
     /// Command-line arguments. <c>--probe</c> prints the tray topology of this machine and exits,
@@ -62,8 +67,11 @@ internal static class Program
         using var single = new Mutex(initiallyOwned: true, InstanceName, out bool isOnlyInstance);
         if (!isOnlyInstance)
         {
+            SignalRunningInstance();
             return 0;
         }
+
+        using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, ActivationEventName);
 
         var application = new Application
         {
@@ -84,11 +92,39 @@ internal static class Program
         };
 
         using var host = new ApplicationHost(application.Dispatcher);
+
+        // A kernel wait on the thread pool, not a poll: the callback runs only when a second launch
+        // sets the event, and it moves straight to the UI thread.
+        RegisteredWaitHandle activationWait = ThreadPool.RegisterWaitForSingleObject(
+            activation,
+            (_, _) => _ = application.Dispatcher.InvokeAsync(host.OnSecondLaunch),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
+
         host.Start();
 
         int exitCode = application.Run();
+        _ = activationWait.Unregister(null);
         File.AppendAllText(Path.Combine(Path.GetTempPath(), "traymirror_crash.txt"), $"Run returned: code {exitCode}" + Environment.NewLine);
         return exitCode;
+    }
+
+    /// <summary>Tells the running instance that it was launched again.</summary>
+    /// <remarks>
+    /// A missing event means the first instance is still starting or has just exited; either way
+    /// there is nobody to tell, and this launch exits like before.
+    /// </remarks>
+    private static void SignalRunningInstance()
+    {
+        try
+        {
+            using var activation = EventWaitHandle.OpenExisting(ActivationEventName);
+            _ = activation.Set();
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+        }
     }
 
     private static int RunProbe()
@@ -224,6 +260,25 @@ internal sealed class ApplicationHost : IDisposable
         _shellWatcher.Dispose();
         _controller.Dispose();
         _messageWindow.Dispose();
+    }
+
+    /// <summary>
+    /// Handles a second launch of traymirror: the running instance logs it and rebuilds its
+    /// mirrors.
+    /// </summary>
+    /// <remarks>
+    /// Launching traymirror again is what a user does when a mirror looks wrong, so it is answered
+    /// with a fresh rebuild rather than ignored. Runs on the UI thread.
+    /// </remarks>
+    internal void OnSecondLaunch()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _log.Write("app", "traymirror was launched again while running; the mirrors are rebuilt.");
+        _controller.RequestRebuild(RebuildReasons.Configuration);
     }
 
     private static void Open(string path)
