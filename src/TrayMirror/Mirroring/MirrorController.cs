@@ -268,9 +268,21 @@ internal sealed class MirrorController : IDisposable
             ProbeResult probe = await Task.Run(() =>
                 Probe(taskbar, taskbarBounds, selection, secondaries, secondaryBounds)).ConfigureAwait(true);
 
+            if (_disposed)
+            {
+                // Shut down while UI Automation was being read. Applying now would create mirror
+                // windows and register thumbnails after Dispose released everything.
+                return;
+            }
+
             if (taskbarChanged || reasons.HasFlag(RebuildReasons.TaskbarCreated))
             {
                 await Task.Run(() => _trayWatcher.Subscribe(taskbar)).ConfigureAwait(true);
+            }
+
+            if (_disposed)
+            {
+                return;
             }
 
             // Phase 3, back on the UI thread: windows and DWM.
@@ -820,6 +832,11 @@ internal sealed class MirrorController : IDisposable
             // fallback keeps the mirror usable rather than silently doing nothing.
             _ = _dispatcher.InvokeAsync(() =>
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
                 if (IsPrimaryTaskbarCovered())
                 {
                     _log.Write("input", "The click could not be invoked and was not synthesised either: a full-screen application covers the primary taskbar.");
