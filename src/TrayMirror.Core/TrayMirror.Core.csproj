@@ -9,6 +9,9 @@
   <PropertyGroup>
     <RootNamespace>TrayMirror.Core</RootNamespace>
     <AssemblyName>TrayMirror.Core</AssemblyName>
+    <!-- Ships inside the single-file release, so it gets the same analyser and the same
+         restore graph as src/TrayMirror. See the note there. -->
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
 
 </Project>

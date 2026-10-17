@@ -52,8 +52,12 @@
     <AccelerateBuildsInVisualStudio>true</AccelerateBuildsInVisualStudio>
     <!-- Commit packages.lock.json and lock the restore graph in CI so a rogue
          upstream package cannot silently change a transitive dependency. -->
-    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RestoreLockedMode Condition="'$(ContinuousIntegrationBuild)' == 'true'">true</RestoreLockedMode>
+    <!-- The release workflow publishes with -r win-x64. Restoring for that runtime here puts
+         it in the lock files, so the locked restore in CI accepts the publish. win-x64 is the
+         only runtime this project ships. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 
   <!-- Metadata: assembly and package identity for all projects. -->

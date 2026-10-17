@@ -18,6 +18,12 @@
     <StartupObject>TrayMirror.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>traymirror.ico</ApplicationIcon>
+    <!-- The release ships a single-file build. Turning the single-file analyser on for every
+         build reports single-file hazards (such as Assembly.Location) at compile time rather
+         than in a published binary. It also brings in Microsoft.NET.ILLink.Tasks on every
+         restore, which a single-file publish adds implicitly; without that, the CI lock file
+         lacks the package and the locked restore rejects the release's publish. -->
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
 
   <ItemGroup>
