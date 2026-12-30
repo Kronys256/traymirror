@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # ACTIVATION GUARD. Every step below runs only once traymirror.sln is in
       # the checkout. Without the guard, restore, build and test each fail on a
@@ -57,7 +57,7 @@ jobs:
 
       - name: Set up the pinned .NET SDK
         if: hashFiles('traymirror.sln') != ''
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
@@ -67,7 +67,7 @@ jobs:
       # projects land, and a pattern that matches nothing is simply ignored.
       - name: Cache NuGet packages
         if: hashFiles('traymirror.sln') != ''
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/Directory.Packages.props', '**/*.csproj', 'global.json') }}
@@ -91,7 +91,7 @@ jobs:
 
       - name: Publish test results
         if: always() && hashFiles('traymirror.sln') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: artifacts/test-results/**
@@ -104,7 +104,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # ACTIVATION GUARD, for the same reason as the build job. dotnet format
       # loads the projects through MSBuild, so with no solution on disk it fails
@@ -115,13 +115,13 @@ jobs:
 
       - name: Set up the pinned .NET SDK
         if: hashFiles('traymirror.sln') != ''
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
       - name: Cache NuGet packages
         if: hashFiles('traymirror.sln') != ''
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', '**/Directory.Packages.props', '**/*.csproj', 'global.json') }}
@@ -146,7 +146,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # POLICY versus ENFORCEMENT, which are two different things.
       # The house rule bans U+2014 in every tracked file. This job enforces that
